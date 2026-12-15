@@ -4043,7 +4043,7 @@ if (!esEdicion && textoParaProcesar && !nuevaFotoTelegram) {
     return res.json({ ok: true, descartado: true, tokens_gastados: 0, imagen_base64: '' });
   }
 }
-```[cite: 6]
+
     let fotoDeLink = '';
 
     const [extraidoLink, contextoObj] = await Promise.all([
