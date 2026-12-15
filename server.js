@@ -2045,14 +2045,14 @@ async function estamparMarcaDeAguaFoto(fotoUrl, textoCredito = 'EXCLUSIVO') {
 
     const htmlMarca = `<!DOCTYPE html><html><head><style>
       * { margin: 0; padding: 0; box-sizing: border-box; }
-      body { width: 1080px; height: 1080px; overflow: hidden; background: #050d1a; font-family: Arial, sans-serif; }
+      body { width: 1080px; height: 1080px; overflow: hidden; background: #081b26; font-family: Arial, sans-serif; }
       #wrap { position: relative; width: 1080px; height: 1080px; }
       #bg-blur { position: absolute; inset: -30px; width: 1140px; height: 1140px; object-fit: cover; filter: blur(26px) brightness(0.45); }
       #main-img { position: relative; z-index: 2; width: 1080px; height: 1080px; object-fit: contain; }
       #watermark-center { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%) rotate(-18deg); z-index: 10; pointer-events: none; color: rgba(255, 255, 255, 0.22); font-size: 54px; font-weight: 900; letter-spacing: 5px; text-transform: uppercase; white-space: nowrap; text-shadow: 0 2px 12px rgba(0,0,0,0.35); }
       #badge-bottom { position: absolute; bottom: 32px; right: 32px; z-index: 12; background: rgba(6, 15, 28, 0.84); backdrop-filter: blur(8px); border: 1.5px solid rgba(56, 189, 248, 0.65); border-radius: 10px; padding: 12px 22px; display: flex; flex-direction: column; align-items: flex-end; gap: 3px; }
       #brand { color: #ffffff; font-size: 22px; font-weight: 900; letter-spacing: 1.5px; }
-      #sub { color: #38bdf8; font-size: 13px; font-weight: 700; letter-spacing: 1.2px; }
+      #sub { color: #00c9ff; font-size: 13px; font-weight: 700; letter-spacing: 1.2px; }
     </style></head><body><div id="wrap">
       <img id="bg-blur" src="${srcSeguro}" /><img id="main-img" src="${srcSeguro}" />
       <div id="watermark-center">EL REGISTRO SUR</div>
@@ -2151,7 +2151,7 @@ async function renderizarFlyer({
         document.body.style.height = '1920px';
       }
 
-      const accentColor = modoUrgente ? '#ef4444' : '#38bdf8';
+      const accentColor = modoUrgente ? '#ff3b3b' : '#00c9ff';
 
       async function recortarBordesBlancosONegros(srcData) {
         if (!srcData) return srcData;
@@ -2369,13 +2369,13 @@ async function renderizarFlyer({
         splitWrap.innerHTML = `
           <div style="flex:1;height:100%;overflow:hidden;position:relative;border-right:4px solid ${accentColor};">
             <img src="${urlLimpia}" style="width:100%;height:100%;object-fit:cover;object-position:center 18%;" />
-            <div style="position:absolute;top:92px;left:28px;z-index:15;background:rgba(5,13,26,0.88);backdrop-filter:blur(8px);border-left:4px solid ${accentColor};color:#ffffff;font-family:sans-serif;font-size:15px;font-weight:900;letter-spacing:1.2px;padding:7px 14px;border-radius:5px;text-transform:uppercase;box-shadow:0 8px 20px rgba(0,0,0,0.5);">${esc(etiquetaDuelo1)}</div>
+            <div style="position:absolute;top:92px;left:28px;z-index:15;background:rgba(8,27,38,0.88);backdrop-filter:blur(8px);border-left:4px solid ${accentColor};color:#ffffff;font-family:sans-serif;font-size:15px;font-weight:900;letter-spacing:1.2px;padding:7px 14px;border-radius:5px;text-transform:uppercase;box-shadow:0 8px 20px rgba(0,0,0,0.5);">${esc(etiquetaDuelo1)}</div>
           </div>
           <div style="flex:1;height:100%;overflow:hidden;position:relative;">
             <img src="${urlSecLimpia}" style="width:100%;height:100%;object-fit:cover;object-position:center 18%;" />
-            <div style="position:absolute;top:92px;right:28px;z-index:15;background:rgba(5,13,26,0.88);backdrop-filter:blur(8px);border-right:4px solid ${accentColor};color:#ffffff;font-family:sans-serif;font-size:15px;font-weight:900;letter-spacing:1.2px;padding:7px 14px;border-radius:5px;text-transform:uppercase;box-shadow:0 8px 20px rgba(0,0,0,0.5);">${esc(etiquetaDuelo2)}</div>
+            <div style="position:absolute;top:92px;right:28px;z-index:15;background:rgba(8,27,38,0.88);backdrop-filter:blur(8px);border-right:4px solid ${accentColor};color:#ffffff;font-family:sans-serif;font-size:15px;font-weight:900;letter-spacing:1.2px;padding:7px 14px;border-radius:5px;text-transform:uppercase;box-shadow:0 8px 20px rgba(0,0,0,0.5);">${esc(etiquetaDuelo2)}</div>
           </div>
-          <div style="position:absolute;inset:0;background:linear-gradient(to top, #050d1a 2%, rgba(5,13,26,0.6) 28%, transparent 65%);"></div>
+          <div style="position:absolute;inset:0;background:linear-gradient(to top, #081b26 2%, rgba(8,27,38,0.6) 28%, transparent 65%);"></div>
         `;
         canvas.insertBefore(splitWrap, canvas.firstChild);
         if (fotoPrincipal) fotoPrincipal.style.opacity = '0';
@@ -2384,7 +2384,7 @@ async function renderizarFlyer({
       if (modoVisual === 'lupa' && (urlSecundaria || urlLimpia)) {
         const imgPip = urlSecundaria ? await recortarBordesBlancosONegros(urlSecundaria) : urlLimpia;
         const pipCard = document.createElement('div');
-        pipCard.style.cssText = `position:absolute;top:84px;right:42px;width:270px;height:270px;border-radius:24px;overflow:hidden;z-index:25;border:4px solid ${accentColor};box-shadow:0 20px 45px rgba(0,0,0,0.75);background:#050d1a;`;
+        pipCard.style.cssText = `position:absolute;top:84px;right:42px;width:270px;height:270px;border-radius:24px;overflow:hidden;z-index:25;border:4px solid ${accentColor};box-shadow:0 20px 45px rgba(0,0,0,0.75);background:#081b26;`;
         pipCard.innerHTML = `<img src="${imgPip}" style="width:100%;height:100%;object-fit:cover;object-position:center 18%;transform:scale(1.08);" />`;
         canvas.appendChild(pipCard);
       }
@@ -2408,14 +2408,14 @@ async function renderizarFlyer({
       if (numeroSlide) {
         const badgeSlide = document.createElement('div');
         badgeSlide.textContent = numeroSlide;
-        badgeSlide.style.cssText = `position:absolute;top:34px;left:38px;z-index:30;background:${accentColor};color:#050d1a;font-family:sans-serif;font-size:17px;font-weight:900;letter-spacing:1px;padding:7px 18px;border-radius:999px;box-shadow:0 8px 20px rgba(0,0,0,0.45);`;
+        badgeSlide.style.cssText = `position:absolute;top:34px;left:38px;z-index:30;background:${accentColor};color:#081b26;font-family:sans-serif;font-size:17px;font-weight:900;letter-spacing:1px;padding:7px 18px;border-radius:999px;box-shadow:0 8px 20px rgba(0,0,0,0.45);`;
         canvas.appendChild(badgeSlide);
       }
 
       if (modoVisual === 'carrusel_portada') {
         const badgeDesliza = document.createElement('div');
         badgeDesliza.innerHTML = 'DESLIZÁ &rarr;';
-        badgeDesliza.style.cssText = `position:absolute;bottom:118px;right:48px;z-index:30;background:rgba(5,13,26,0.88);color:${accentColor};border:1.5px solid ${accentColor};font-family:sans-serif;font-size:15px;font-weight:900;letter-spacing:1.5px;padding:8px 18px;border-radius:999px;box-shadow:0 8px 24px rgba(0,0,0,0.6);`;
+        badgeDesliza.style.cssText = `position:absolute;bottom:118px;right:48px;z-index:30;background:rgba(8,27,38,0.88);color:${accentColor};border:1.5px solid ${accentColor};font-family:sans-serif;font-size:15px;font-weight:900;letter-spacing:1.5px;padding:8px 18px;border-radius:999px;box-shadow:0 8px 24px rgba(0,0,0,0.6);`;
         canvas.appendChild(badgeDesliza);
       }
 
@@ -2443,11 +2443,11 @@ async function renderizarFlyer({
             fotoPrincipal.style.height = '450px';
             fotoPrincipal.style.filter = 'brightness(0.84) contrast(1.06)';
           }
-          panel.style.background = 'linear-gradient(to bottom, rgba(5,13,26,0.10) 0%, rgba(5,13,26,0.88) 34%, #050d1a 48%)';
+          panel.style.background = 'linear-gradient(to bottom, rgba(8,27,38,0.10) 0%, rgba(8,27,38,0.88) 34%, #081b26 48%)';
           panel.innerHTML = `
             <div style="background:rgba(10,23,44,0.92);backdrop-filter:blur(16px);border:1px solid rgba(255,255,255,0.12);border-left:7px solid ${accentColor};border-radius:20px;padding:42px 44px;box-shadow:0 24px 50px rgba(0,0,0,0.65);display:flex;flex-direction:column;gap:22px;">
               <div style="display:flex;align-items:center;justify-content:space-between;">
-                <span style="background:#ffffff;color:#050d1a;font-weight:900;font-size:16px;letter-spacing:1.5px;padding:6px 16px;border-radius:4px;text-transform:uppercase;">${esc(categoria)}</span>
+                <span style="background:#ffffff;color:#081b26;font-weight:900;font-size:16px;letter-spacing:1.5px;padding:6px 16px;border-radius:4px;text-transform:uppercase;">${esc(categoria)}</span>
                 <span style="color:${accentColor};font-weight:800;font-size:16px;letter-spacing:1.5px;">LAS CLAVES DEL TEMA &rarr;</span>
               </div>
               <div class="texto-equilibrado" style="color:#ffffff;font-size:44px;font-weight:900;line-height:1.12;letter-spacing:-0.5px;text-transform:uppercase;">${tituloFormateado}</div>
@@ -2456,10 +2456,10 @@ async function renderizarFlyer({
         } else if (modoVisual === 'carrusel_cierre') {
           if (fotoPrincipal) fotoPrincipal.style.filter = 'blur(14px) brightness(0.32) saturate(1.2)';
           panel.style.justifyContent = 'center';
-          panel.style.background = 'radial-gradient(circle at center, rgba(12,28,54,0.55) 0%, rgba(5,13,26,0.96) 85%)';
+          panel.style.background = 'radial-gradient(circle at center, rgba(12,28,54,0.55) 0%, rgba(8,27,38,0.96) 85%)';
           panel.innerHTML = `
             <div style="background:linear-gradient(165deg, rgba(12,27,50,0.95) 0%, rgba(6,15,28,0.98) 100%);border:1.5px solid rgba(56,189,248,0.35);border-top:7px solid ${accentColor};border-radius:22px;padding:48px 48px;box-shadow:0 28px 60px rgba(0,0,0,0.75);display:flex;flex-direction:column;gap:24px;">
-              <div><span style="display:inline-block;background:${accentColor};color:#050d1a;font-weight:900;font-size:16px;letter-spacing:1.6px;padding:7px 18px;border-radius:5px;text-transform:uppercase;">QUÉ CAMBIA / DEFINICIONES</span></div>
+              <div><span style="display:inline-block;background:${accentColor};color:#081b26;font-weight:900;font-size:16px;letter-spacing:1.6px;padding:7px 18px;border-radius:5px;text-transform:uppercase;">QUÉ CAMBIA / DEFINICIONES</span></div>
               <div class="texto-equilibrado" style="color:#ffffff;font-size:46px;font-weight:900;line-height:1.12;letter-spacing:-0.5px;text-transform:uppercase;">${tituloFormateado}</div>
               <div class="texto-equilibrado sub-bajada" style="color:rgba(255,255,255,0.90);font-size:26px;line-height:1.42;font-weight:400;border-left:4px solid ${accentColor};padding-left:22px;">${esc(bajada)}</div>
               <div style="margin-top:6px;padding-top:18px;border-top:1px solid rgba(255,255,255,0.12);display:flex;justify-content:space-between;align-items:center;">
@@ -2470,13 +2470,13 @@ async function renderizarFlyer({
         } else if (modoVisual === 'cita') {
           if (fotoPrincipal) fotoPrincipal.style.filter = 'blur(10px) brightness(0.35)';
           panel.style.justifyContent = 'center';
-          panel.style.background = 'linear-gradient(180deg, rgba(5,13,26,0.45) 0%, rgba(5,13,26,0.96) 85%)';
+          panel.style.background = 'linear-gradient(180deg, rgba(8,27,38,0.45) 0%, rgba(8,27,38,0.96) 85%)';
           panel.innerHTML = `
             <div style="background:rgba(9,21,40,0.92);border:1px solid rgba(255,255,255,0.14);border-radius:22px;padding:42px 44px;box-shadow:0 25px 55px rgba(0,0,0,0.75);display:flex;flex-direction:column;gap:24px;">
               <div style="display:flex;align-items:center;gap:24px;">
                 ${urlLimpia ? `<img src="${urlLimpia}" style="width:128px;height:128px;border-radius:50%;object-fit:cover;object-position:center 18%;border:4px solid ${accentColor};box-shadow:0 10px 25px rgba(0,0,0,0.5);" />` : ''}
                 <div style="display:flex;flex-direction:column;gap:8px;">
-                  <span style="align-self:flex-start;background:#ffffff;color:#050d1a;font-weight:900;font-size:15px;letter-spacing:1.4px;padding:5px 14px;border-radius:4px;text-transform:uppercase;">${esc(categoria)}</span>
+                  <span style="align-self:flex-start;background:#ffffff;color:#081b26;font-weight:900;font-size:15px;letter-spacing:1.4px;padding:5px 14px;border-radius:4px;text-transform:uppercase;">${esc(categoria)}</span>
                   <div style="color:${accentColor};font-size:21px;font-weight:900;letter-spacing:0.8px;text-transform:uppercase;">${esc(autorCita)}</div>
                 </div>
               </div>
@@ -2486,10 +2486,10 @@ async function renderizarFlyer({
         } else if (modoVisual === 'dato') {
           if (fotoPrincipal) fotoPrincipal.style.filter = 'blur(10px) brightness(0.34)';
           panel.style.justifyContent = 'center';
-          panel.style.background = 'linear-gradient(180deg, rgba(5,13,26,0.45) 0%, rgba(5,13,26,0.96) 85%)';
+          panel.style.background = 'linear-gradient(180deg, rgba(8,27,38,0.45) 0%, rgba(8,27,38,0.96) 85%)';
           panel.innerHTML = `
             <div style="background:rgba(9,21,40,0.92);border:1px solid rgba(255,255,255,0.14);border-left:7px solid ${accentColor};border-radius:22px;padding:44px 46px;box-shadow:0 25px 55px rgba(0,0,0,0.75);display:flex;flex-direction:column;gap:20px;">
-              <div><span style="background:#ffffff;color:#050d1a;font-weight:900;font-size:15px;letter-spacing:1.5px;padding:6px 16px;border-radius:4px;text-transform:uppercase;">${esc(categoria)}</span></div>
+              <div><span style="background:#ffffff;color:#081b26;font-weight:900;font-size:15px;letter-spacing:1.5px;padding:6px 16px;border-radius:4px;text-transform:uppercase;">${esc(categoria)}</span></div>
               <div style="color:${accentColor};font-size:92px;font-weight:900;line-height:0.98;letter-spacing:-2px;text-shadow:0 10px 30px rgba(0,0,0,0.55);">${esc(datoClave)}</div>
               <div class="texto-equilibrado" style="color:#ffffff;font-size:42px;font-weight:900;line-height:1.14;text-transform:uppercase;">${tituloFormateado}</div>
               <div class="texto-equilibrado sub-bajada" style="color:rgba(255,255,255,0.88);font-size:24px;line-height:1.38;">${esc(bajada)}</div>
@@ -2497,7 +2497,7 @@ async function renderizarFlyer({
         } else if (modoVisual === 'cronologia') {
           if (fotoPrincipal) fotoPrincipal.style.filter = 'blur(12px) brightness(0.30)';
           panel.style.justifyContent = 'center';
-          panel.style.background = 'linear-gradient(180deg, rgba(5,13,26,0.45) 0%, rgba(5,13,26,0.96) 85%)';
+          panel.style.background = 'linear-gradient(180deg, rgba(8,27,38,0.45) 0%, rgba(8,27,38,0.96) 85%)';
           const listaHitos = (hitosCronologia && hitosCronologia.length === 3) ? hitosCronologia : [
             { etiqueta: 'PASO 1', texto: bajada },
             { etiqueta: 'PASO 2', texto: bajada },
@@ -2506,7 +2506,7 @@ async function renderizarFlyer({
           panel.innerHTML = `
             <div style="background:rgba(9,21,40,0.93);border:1px solid rgba(255,255,255,0.14);border-radius:22px;padding:38px 42px;box-shadow:0 25px 55px rgba(0,0,0,0.75);display:flex;flex-direction:column;gap:22px;">
               <div style="display:flex;justify-content:space-between;align-items:center;">
-                <span style="background:#ffffff;color:#050d1a;font-weight:900;font-size:15px;letter-spacing:1.4px;padding:5px 15px;border-radius:4px;text-transform:uppercase;">${esc(categoria)}</span>
+                <span style="background:#ffffff;color:#081b26;font-weight:900;font-size:15px;letter-spacing:1.4px;padding:5px 15px;border-radius:4px;text-transform:uppercase;">${esc(categoria)}</span>
                 <span style="color:${accentColor};font-weight:900;font-size:15px;letter-spacing:1.5px;">CRONOLOGÍA DE LOS HECHOS</span>
               </div>
               <div class="texto-equilibrado" style="color:#ffffff;font-size:36px;font-weight:900;line-height:1.12;text-transform:uppercase;">${tituloFormateado}</div>
@@ -2522,12 +2522,12 @@ async function renderizarFlyer({
         } else if (modoVisual === 'versus') {
           if (fotoPrincipal) fotoPrincipal.style.filter = 'blur(12px) brightness(0.30)';
           panel.style.justifyContent = 'center';
-          panel.style.background = 'linear-gradient(180deg, rgba(5,13,26,0.45) 0%, rgba(5,13,26,0.96) 85%)';
+          panel.style.background = 'linear-gradient(180deg, rgba(8,27,38,0.45) 0%, rgba(8,27,38,0.96) 85%)';
           const colA = versusAntes || { titulo: 'ESCENARIO A', detalle: bajada };
           const colB = versusAhora || { titulo: 'ESCENARIO B', detalle: bajada };
           panel.innerHTML = `
             <div style="background:rgba(9,21,40,0.93);border:1px solid rgba(255,255,255,0.14);border-radius:22px;padding:38px 42px;box-shadow:0 25px 55px rgba(0,0,0,0.75);display:flex;flex-direction:column;gap:22px;">
-              <div><span style="background:#ffffff;color:#050d1a;font-weight:900;font-size:15px;letter-spacing:1.4px;padding:5px 15px;border-radius:4px;text-transform:uppercase;">${esc(categoria)}</span></div>
+              <div><span style="background:#ffffff;color:#081b26;font-weight:900;font-size:15px;letter-spacing:1.4px;padding:5px 15px;border-radius:4px;text-transform:uppercase;">${esc(categoria)}</span></div>
               <div class="texto-equilibrado" style="color:#ffffff;font-size:38px;font-weight:900;line-height:1.12;text-transform:uppercase;">${tituloFormateado}</div>
               <div style="display:grid;grid-template-columns:1fr 1fr;gap:20px;">
                 <div style="background:rgba(255,255,255,0.05);border-top:5px solid rgba(255,255,255,0.45);border-radius:14px;padding:22px;">
@@ -2543,14 +2543,14 @@ async function renderizarFlyer({
         } else if (modoVisual === 'servicios') {
           if (fotoPrincipal) fotoPrincipal.style.filter = 'blur(12px) brightness(0.30)';
           panel.style.justifyContent = 'center';
-          panel.style.background = 'linear-gradient(180deg, rgba(5,13,26,0.45) 0%, rgba(5,13,26,0.96) 85%)';
+          panel.style.background = 'linear-gradient(180deg, rgba(8,27,38,0.45) 0%, rgba(8,27,38,0.96) 85%)';
           const grilla = (itemsServicios && itemsServicios.length >= 2) ? itemsServicios : [
             { etiqueta: 'INFORMACIÓN OFICIAL', valor: bajada }
           ];
           panel.innerHTML = `
             <div style="background:rgba(9,21,40,0.94);border:1.5px solid rgba(56,189,248,0.35);border-radius:22px;padding:38px 42px;box-shadow:0 25px 55px rgba(0,0,0,0.75);display:flex;flex-direction:column;gap:20px;">
               <div style="display:flex;justify-content:space-between;align-items:center;">
-                <span style="background:${accentColor};color:#050d1a;font-weight:900;font-size:15px;letter-spacing:1.5px;padding:6px 16px;border-radius:4px;text-transform:uppercase;">${esc(categoria)}</span>
+                <span style="background:${accentColor};color:#081b26;font-weight:900;font-size:15px;letter-spacing:1.5px;padding:6px 16px;border-radius:4px;text-transform:uppercase;">${esc(categoria)}</span>
                 <span style="color:rgba(255,255,255,0.80);font-weight:800;font-size:14px;letter-spacing:1.2px;">GUARDÁ ESTA INFO 📍</span>
               </div>
               <div class="texto-equilibrado" style="color:#ffffff;font-size:36px;font-weight:900;line-height:1.12;text-transform:uppercase;">${tituloFormateado}</div>
@@ -2573,8 +2573,8 @@ async function renderizarFlyer({
       if (modoUrgente) {
         canvas.querySelectorAll('*').forEach(el => {
           const style = window.getComputedStyle(el);
-          if (style.color === 'rgb(56, 189, 248)' || style.color === 'rgb(0, 174, 239)') el.style.color = '#ef4444';
-          if (style.backgroundColor === 'rgb(56, 189, 248)' || style.backgroundColor === 'rgb(0, 174, 239)') el.style.backgroundColor = '#ef4444';
+          if (style.color === 'rgb(56, 189, 248)' || style.color === 'rgb(0, 174, 239)') el.style.color = '#ff3b3b';
+          if (style.backgroundColor === 'rgb(56, 189, 248)' || style.backgroundColor === 'rgb(0, 174, 239)') el.style.backgroundColor = '#ff3b3b';
         });
       }
 
