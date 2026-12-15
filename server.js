@@ -1043,33 +1043,7 @@ Devolvé SOLO este JSON:
   "busqueda_corregida": "Nombre propio actual exacto del protagonista + lugar + ${anioActual}"
 }`;
 
-  const geminiKey = (process.env.GEMINI_API_KEY || '').trim();
-  if (geminiKey && dataUrl.startsWith('data:image/')) {
-    try {
-      const matchMime = dataUrl.match(/^data:(image\/[a-zA-Z0-9+.-]+);base64,([\s\S]+)$/);
-      if (matchMime) {
-        const respGem = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${geminiKey}`, {
-          method: 'POST',
-          signal: AbortSignal.timeout(9000),
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            contents: [{
-              parts: [
-                { text: promptVision },
-                { inline_data: { mime_type: matchMime[1], data: matchMime[2] } }
-              ]
-            }],
-            generationConfig: { temperature: 0.1, responseMimeType: 'application/json' }
-          })
-        });
-        if (respGem.ok) {
-          const dataGem = await respGem.json();
-          const rawText = dataGem?.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
-          return parsearJsonSeguro(rawText);
-        }
-      }
-    } catch (e) {}
-  }
+
 
   const claves = obtenerListaClavesGroq();
   const apiKey = claves[(indiceClaveGroq++) % claves.length];
@@ -1934,10 +1908,7 @@ Devolvé ÚNICAMENTE este objeto JSON plano (sin arrays adentro):
       })}\n\nCambio pedido: "${textoRecortado}". Devolvé JSON verificado con "descartar": false.`
     : `Noticia recibida (${fechaHoy}):\n"${textoRecortado}"\n${contextoRecortado}\nRedactá el JSON en español perfecto (usando 'y', jamás 'e'), con nombres reales, sin nombrar otros medios y sin rótulos 'Subtema clave:'.`;
 
-  const parsed = await llamarGroqChat([
-    { role: 'system', content: systemPrompt },
-    { role: 'user', content: userMessage }
-  ]);
+const parsed = await motorERS.llamarClaudeConRespaldoGroq(systemPrompt, userMessage, 2400);
 
   const esFarandulaDetectada = esTemaFarandula(`${textoRecortado} ${parsed.titulo} ${parsed.bajada}`);
   parsed.categoria = normalizarCategoriaPeriodistica(parsed.categoria, `${textoRecortado} ${contextoRecortado}`, esFarandulaDetectada);
@@ -2669,6 +2640,7 @@ async function dispararPublicacionHaciaMake(item) {
 }
 
 async function armarNoticiaDesdeCandidata(elegida, exigirFotoReal = false, forzarUrgente = false) {
+  if (await motorERS.verificarContenidoYaSubido({ url: elegida.link || '', titulo: elegida.titulo || '' })) return null;
   registrarTemaEnviado(elegida.titulo);
 
   const [extraido, contextoObj] = await Promise.all([
@@ -3200,6 +3172,9 @@ app.post('/webhook-telegram', async (req, res) => {
     const msg = update.message || update.callback_query?.message || {};
     const texto = update.callback_query?.data || msg.text || msg.caption || '';
     const callbackId = update.callback_query?.id || '';
+    if (await motorERS.manejarEventoTelegramReels(texto, callbackId)) {
+  return res.status(200).json({ ok: true });
+}
     const fileId = (msg.photo && msg.photo.length > 0 ? msg.photo[msg.photo.length - 1].file_id : '') || msg.voice?.file_id || msg.audio?.file_id || '';
 
     req.body = { texto_crudo: texto, callback_query_id: callbackId, file_id: fileId, _directo_telegram: true };
@@ -3227,7 +3202,9 @@ async function manejarPedidoGenerar(req, res) {
     }
     ultimoComandoTexto = texto_crudo;
     ultimoComandoTimestamp = ahoraMs;
-
+    if (await motorERS.manejarEventoTelegramReels(texto_crudo, callback_query_id)) {
+  return res.status(200).json({ ok: true, descartado: true, imagen_base64: '' });
+}
     if (callback_query_id) {
       await responderCallbackTelegram(callback_query_id, '⚡ Procesando en El Registro Sur v13.0...');
     }
@@ -3258,6 +3235,7 @@ async function manejarPedidoGenerar(req, res) {
       }
       verificarReinicioEstadisticasDia();
       estadisticasDia.publicadasHoy++;
+      motorERS.registrarContenidoPublicado({ url: ultimoEstado.foto_original_url || '', titulo: ultimoEstado.titulo || '', tipo: 'placa' });
       if (_directo_telegram && configSistema.makeWebhookUrl) {
         const okMake = await dispararPublicacionHaciaMake(ultimoEstado);
         await enviarMensajeTelegram(okMake ? `✅ PUBLICADO EN INSTAGRAM Y FACEBOOK:\n"${ultimoEstado.titulo}"` : '⚠️ No se pudo conectar con el Webhook de Make.');
@@ -4051,6 +4029,21 @@ async function manejarPedidoGenerar(req, res) {
     }
 
     const urlDetectada = textoParaProcesar.match(/https?:\/\/[^\s]+/i)?.[0];
+    const esLinkVideo = urlDetectada && /(?:reel|reels|video|watch|shorts|tiktok|vm\.tiktok|fb\.watch)/i.test(urlDetectada);
+if (!esEdicion && esLinkVideo) {
+  if (await motorERS.verificarContenidoYaSubido({ url: urlDetectada, videoUrl: urlDetectada, titulo: textoParaProcesar })) {
+    return res.json({ ok: true, descartado: true, tokens_gastados: 0, imagen_base64: '' });
+  }
+  await motorERS.enviarPreaprobacionLinkReel({ titulo: textoParaProcesar, url: urlDetectada, videoUrl: urlDetectada });
+  return res.json({ ok: true, esperando_preaprobacion_link: true, tokens_gastados: 0, imagen_base64: '' });
+}
+if (!esEdicion && textoParaProcesar && !nuevaFotoTelegram) {
+  const f = motorERS.evaluarFiltroRapidoSinTokens({ titulo: textoParaProcesar, url: urlDetectada || '' });
+  if (!f.pasa || await motorERS.verificarContenidoYaSubido({ url: urlDetectada || '', titulo: textoParaProcesar })) {
+    return res.json({ ok: true, descartado: true, tokens_gastados: 0, imagen_base64: '' });
+  }
+}
+```[cite: 6]
     let fotoDeLink = '';
 
     const [extraidoLink, contextoObj] = await Promise.all([
@@ -4264,6 +4257,22 @@ app.get('/ultimo-borrador', (req, res) => {
     imagen_base64: ultimoEstado.imagen_buffer.toString('base64')
   });
 });
-
+const { crearMotorReelsYClaude } = require('./reels-engine');
+const motorERS = crearMotorReelsYClaude({
+  app,
+  obtenerBrowserSingleton,
+  llamarGroqChat,
+  llamarSerperApi,
+  enviarMensajeTelegram,
+  responderCallbackTelegram,
+  armarNoticiaDesdeCandidata,
+  configSistema,
+  TELEGRAM_TOKEN,
+  EDITOR_CHAT_ID,
+  PUBLIC_BASE_URL,
+  noticiasEnviadasRadar,
+  esTemaRepetido,
+  registrarTemaEnviado
+});
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => console.log(`El Registro Sur v13.0 Agencia Total listo en puerto ${PORT}`));
