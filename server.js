@@ -2217,21 +2217,41 @@ Devolvé ÚNICAMENTE este objeto JSON plano (sin arrays adentro):
   return parsed;
 }
 
-async function generarDatosModoEspecialConIA(modo, estado) {
+async function generarSlidesCarruselConIA(tituloBase, bajadaBase, copyBase) {
   try {
-    const base = `TITULAR: ${estado.titulo}\nBAJADA: ${estado.bajada}\nNOTA: ${String(estado.copy || '').slice(0, 1100)}`;
-    if (modo === 'cronologia') {
-      const promptCrono = `A partir de esta noticia:\n${base}\nExtraé los 3 hitos o momentos clave en orden cronológico para graficar una línea de tiempo en la placa. Devolvé SOLO este JSON plano:
-{"h1_etiqueta": "PASO 1 / INICIO", "h1_texto": "Oración breve de 10 a 14 palabras.", "h2_etiqueta": "PASO 2 / HECHO CENTRAL", "h2_texto": "Oración breve de 10 a 14 palabras.", "h3_etiqueta": "PASO 3 / DEFINICIÓN", "h3_texto": "Oración breve de 10 a 14 palabras."}`;
-      const r = await llamarClaudeEditorial('Sos el Editor Jefe de EL REGISTRO SUR. Devolvé solo JSON válido.', promptCrono, [{ role: 'user', content: promptCrono }]);
-      return {
-        hitos: [
-          { etiqueta: limpiarEmojis(r.h1_etiqueta || 'ANTECEDENTE'), texto: limpiarEmojis(r.h1_texto || estado.bajada) },
-          { etiqueta: limpiarEmojis(r.h2_etiqueta || 'EL HECHO CLAVE'), texto: limpiarEmojis(r.h2_texto || estado.bajada) },
-          { etiqueta: limpiarEmojis(r.h3_etiqueta || 'CÓMO SIGUE'), texto: limpiarEmojis(r.h3_texto || estado.bajada) }
-        ]
-      };
-    }
+    const promptCarrusel = `Sos el Editor Jefe de 'EL REGISTRO SUR'. A partir de esta noticia ("${tituloBase}" - "${bajadaBase}" - ${String(copyBase || '').slice(0, 1200)}), armá una historia visual de 3 placas para un carrusel de Instagram:
+- Placa 1 (PORTADA GANCHO): El titular principal más fuerte y su bajada inicial sin repetir palabras.
+- Placa 2 (LAS CLAVES / 3 PUNTOS): Un título de claves y exactamente 3 ejes concretos (barrios, montos, medidas, cargos) con título corto y explicación breve cada uno.
+- Placa 3 (QUÉ CAMBIA / DEFINICIÓN): Un título sobre cómo sigue el tema o el impacto directo en la calle/vecinos, y un párrafo final contundente de 22 a 30 palabras.
+
+Devolvé ÚNICAMENTE este JSON plano:
+{
+  "t1": "TITULAR PORTADA (5 a 8 palabras)", "d1": "FRASE DESTACADA 1", "b1": "Subtítulo de portada de 20 a 28 palabras.",
+  "t2": "LAS CLAVES DEL TEMA (4 a 7 palabras)", "d2": "LAS CLAVES", "b2": "Resumen operativo de 20 a 28 palabras.",
+  "c1_titulo": "PRIMER EJE CORTO", "c1_texto": "Explicación concreta de 10 a 16 palabras.",
+  "c2_titulo": "SEGUNDO EJE CORTO", "c2_texto": "Explicación concreta de 10 a 16 palabras.",
+  "c3_titulo": "TERCER EJE CORTO", "c3_texto": "Explicación concreta de 10 a 16 palabras.",
+  "t3": "TITULAR DE IMPACTO Y CIERRE (5 a 8 palabras)", "d3": "FRASE DESTACADA 3", "b3": "Conclusión periodística de 22 a 30 palabras sobre qué cambia o cómo sigue."
+}`;
+    const res = await llamarClaudeEditorial('Sos el Editor Jefe de EL REGISTRO SUR. Redactá en castellano natural y fluido. Devolvé solo JSON válido.', promptCarrusel, [{ role: 'user', content: promptCarrusel }]);
+    const itemsClaves = [
+      res.c1_texto ? { num: '01', titulo: limpiarEmojis(res.c1_titulo || 'EL HECHO').toUpperCase(), texto: limpiarEmojis(res.c1_texto) } : null,
+      res.c2_texto ? { num: '02', titulo: limpiarEmojis(res.c2_titulo || 'EL DETALLE').toUpperCase(), texto: limpiarEmojis(res.c2_texto) } : null,
+      res.c3_texto ? { num: '03', titulo: limpiarEmojis(res.c3_titulo || 'EL ALCANCE').toUpperCase(), texto: limpiarEmojis(res.c3_texto) } : null
+    ].filter(Boolean);
+    return [
+      { ...asegurarDestacadoEnTitulo(res.t1 || tituloBase, res.d1 || ultimoEstado.destacar), bajada: limpiarBajadaPeriodistica(res.b1 || bajadaBase), itemsClaves: [] },
+      { ...asegurarDestacadoEnTitulo(res.t2 || 'LAS CLAVES Y LOS DETALLES DEL TEMA', res.d2 || 'LAS CLAVES'), bajada: limpiarBajadaPeriodistica(res.b2 || bajadaBase), itemsClaves },
+      { ...asegurarDestacadoEnTitulo(res.t3 || 'QUÉ CAMBIA Y CÓMO SIGUE EL TEMA', res.d3 || 'QUÉ CAMBIA'), bajada: limpiarBajadaPeriodistica(res.b3 || bajadaBase), itemsClaves: [] }
+    ];
+  } catch (e) {
+    return [
+      { titulo: ultimoEstado.titulo, destacar: ultimoEstado.destacar, bajada: ultimoEstado.bajada, itemsClaves: [] },
+      { titulo: 'LAS CLAVES Y DETALLES DE LA MEDIDA', destacar: 'LAS CLAVES', bajada: ultimoEstado.bajada, itemsClaves: [] },
+      { titulo: 'EL IMPACTO DIRECTO EN LA REGIÓN', destacar: 'IMPACTO DIRECTO', bajada: ultimoEstado.bajada, itemsClaves: [] }
+    ];
+  }
+}
 
     if (modo === 'versus') {
       const promptVersus = `A partir de esta noticia:\n${base}\nArmá un cuadro comparativo de 2 columnas (Antes vs. Ahora, o Postura A vs. Postura B). Devolvé SOLO este JSON plano:
