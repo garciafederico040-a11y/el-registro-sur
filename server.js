@@ -3,7 +3,8 @@ const puppeteer = require('puppeteer');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const Anthropic = require('@anthropic-ai/sdk');
+const AnthropicPkg = require('@anthropic-ai/sdk');
+const Anthropic = AnthropicPkg.default || AnthropicPkg;
 
 const app = express();
 app.use(express.json({ limit: '25mb' }));
@@ -39,6 +40,7 @@ const clavesYaPublicadasPersistencia = new Set();
 
 // 37 Fuentes Web: Caleta Olivia, Santa Cruz, Cuenca Petrolera, Nacionales, Espectáculos y Agencias Mundiales
 const FUENTES_RSS_RADAR = [
+  // REGIONALES: Caleta Olivia, Santa Cruz y Patagonia
   { url: 'https://laopinionaustral.com.ar/feed/', medio: 'LA OPINIÓN AUSTRAL', categoria: 'regional' },
   { url: 'https://infocaleta.com/v2/feed/', medio: 'INFOCALETA', categoria: 'regional' },
   { url: 'https://vocesyapuntes.com/feed/', medio: 'VOCES Y APUNTES', categoria: 'regional' },
@@ -58,6 +60,8 @@ const FUENTES_RSS_RADAR = [
   { url: 'https://www.elpatagonico.com/rss/pages/home.xml', medio: 'EL PATAGÓNICO', categoria: 'regional' },
   { url: 'https://www.adnsur.com.ar/rss/feed.xml', medio: 'ADNSUR', categoria: 'regional' },
   { url: 'https://econojournal.com.ar/feed/', medio: 'ECONOJOURNAL', categoria: 'regional' },
+
+  // NACIONALES Y ACTUALIDAD GENERAL
   { url: 'https://derechadiario.com.ar/feed/', medio: 'LA DERECHA DIARIO', categoria: 'nacional' },
   { url: 'https://www.infobae.com/arc/outboundfeeds/rss/', medio: 'INFOBAE', categoria: 'nacional' },
   { url: 'https://www.lanacion.com.ar/arc/outboundfeeds/rss/', medio: 'LA NACIÓN', categoria: 'nacional' },
@@ -68,13 +72,40 @@ const FUENTES_RSS_RADAR = [
   { url: 'https://eleconomista.com.ar/feed/', medio: 'EL ECONOMISTA', categoria: 'nacional' },
   { url: 'https://www.perfil.com/feed', medio: 'PERFIL', categoria: 'nacional' },
   { url: 'https://www.filo.news/rss/feed.xml', medio: 'FILO NEWS', categoria: 'nacional' },
+  { url: 'https://www.cronista.com/files/rss/news.xml', medio: 'EL CRONISTA', categoria: 'nacional' },
+  { url: 'https://www.minutouno.com/rss/pages/home.xml', medio: 'MINUTO UNO', categoria: 'nacional' },
+  { url: 'https://www.a24.com/rss/pages/home.xml', medio: 'A24', categoria: 'nacional' },
+
+  // FÚTBOL Y DEPORTES (Boca, River, Liga Profesional, Selección, Colapinto, Tenis, Boxeo)
+  { url: 'https://www.ole.com.ar/rss/ultimas-noticias/', medio: 'OLÉ', categoria: 'deportes' },
+  { url: 'https://www.tycsports.com/rss.xml', medio: 'TYC SPORTS', categoria: 'deportes' },
+  { url: 'https://www.espn.com.ar/espn/rss/news', medio: 'ESPN ARGENTINA', categoria: 'deportes' },
+  { url: 'https://www.infobae.com/deportes/arc/outboundfeeds/rss/', medio: 'INFOBAE DEPORTES', categoria: 'deportes' },
+  { url: 'https://www.clarin.com/rss/deportes/', medio: 'CLARÍN DEPORTES', categoria: 'deportes' },
+  { url: 'https://www.lanacion.com.ar/arc/outboundfeeds/rss/?outputType=xml&category=deportes', medio: 'LA NACIÓN DEPORTES', categoria: 'deportes' },
+  { url: 'https://news.google.com/rss/search?q=' + encodeURIComponent('("Boca Juniors" OR "River Plate" OR "Selección Argentina" OR "Scaloni" OR "Messi" OR "Colapinto" OR "Liga Profesional") when:18h') + '&hl=es-419&gl=AR&ceid=AR:es-419', medio: 'FÚTBOL ARGENTINO', categoria: 'deportes' },
+
+  // FARÁNDULA, ESPECTÁCULOS, STREAMING Y ENTRETENIMIENTO
+  { url: 'https://www.paparazzi.com.ar/feed/', medio: 'PAPARAZZI', categoria: 'espectaculos' },
+  { url: 'https://exitoina.perfil.com/feed', medio: 'EXITOÍNA', categoria: 'espectaculos' },
+  { url: 'https://www.pronto.com.ar/rss/feed.xml', medio: 'PRONTO', categoria: 'espectaculos' },
+  { url: 'https://www.ciudad.com.ar/rss.xml', medio: 'CIUDAD MAGAZINE', categoria: 'espectaculos' },
+  { url: 'https://www.primiciasya.com/rss/pages/home.xml', medio: 'PRIMICIAS YA', categoria: 'espectaculos' },
+  { url: 'https://www.infobae.com/teleshow/arc/outboundfeeds/rss/', medio: 'TELESHOW', categoria: 'espectaculos' },
+  { url: 'https://caras.perfil.com/feed', medio: 'REVISTA CARAS', categoria: 'espectaculos' },
+  { url: 'https://www.revistagente.com/feed/', medio: 'REVISTA GENTE', categoria: 'espectaculos' },
+  { url: 'https://news.google.com/rss/search?q=' + encodeURIComponent('("Gran Hermano" OR "Wanda Nara" OR "China Suárez" OR "Luzu" OR "Olga" OR "Luck Ra" OR "Tiago PZK" OR "La Joaqui" OR "Tinelli" OR "LAM") when:18h') + '&hl=es-419&gl=AR&ceid=AR:es-419', medio: 'SHOW Y STREAMING', categoria: 'espectaculos' },
+
+  // TENDENCIAS, VIRALES, CINE, MÚSICA Y TECNOLOGÍA
+  { url: 'https://tn.com.ar/tecno/arc/outboundfeeds/rss/', medio: 'TN TECNO', categoria: 'tendencias' },
+  { url: 'https://www.infobae.com/tendencias/arc/outboundfeeds/rss/', medio: 'INFOBAE TENDENCIAS', categoria: 'tendencias' },
+  { url: 'https://www.clarin.com/rss/espectaculos/', medio: 'CLARÍN SHOW', categoria: 'espectaculos' },
+
+  // INTERNACIONALES
   { url: 'https://feeds.bbci.co.uk/mundo/rss.xml', medio: 'BBC MUNDO', categoria: 'internacional' },
   { url: 'https://rss.dw.com/xml/rss-sp-all', medio: 'DW ESPAÑOL', categoria: 'internacional' },
   { url: 'https://www.france24.com/es/rss', medio: 'FRANCE 24', categoria: 'internacional' },
-  { url: 'https://www.infobae.com/america/arc/outboundfeeds/rss/', medio: 'INFOBAE MUNDO', categoria: 'internacional' },
-  { url: 'https://www.paparazzi.com.ar/feed/', medio: 'PAPARAZZI', categoria: 'espectaculos' },
-  { url: 'https://exitoina.perfil.com/feed', medio: 'EXITOÍNA', categoria: 'espectaculos' },
-  { url: 'https://www.pronto.com.ar/rss/feed.xml', medio: 'PRONTO', categoria: 'espectaculos' }
+  { url: 'https://www.infobae.com/america/arc/outboundfeeds/rss/', medio: 'INFOBAE MUNDO', categoria: 'internacional' }
 ];
 
 const DOMINIOS_PROHIBIDOS_IMG = /bing\.com\/th|halo|xbox|playstation|nintendo|steam|epicgames|ign\.com|3djuegos|vandal|hobbyconsolas|meristation|kotaku|fandom|wikia|gamer|gaming|videojuego|minecraft|fortnite|gta|warthog|masterchief|meme|9gag|reddit|imgur|pinterest|deviantart|artstation|wallpaper|alphacoders|freepik|shutterstock|istock|vecteezy|flaticon|pngtree|tiktok|unsplash/i;
@@ -494,7 +525,7 @@ setInterval(() => {
   } catch (e) {}
 }, 20 * 60 * 1000);
 
-app.get('/ping', (req, res) => res.status(200).send('OK - El Registro Sur v13.0 Agencia Total + Claude Activo'));
+app.get('/ping', (req, res) => res.status(200).send('OK - El Registro Sur v15.0 Ultra HD + Claude + Multi-Rubro Activo'));
 
 async function enviarPreaprobacionLinkReel({ titulo = '', url = '', videoUrl = '', mediaId = '', videoMeta = {} }) {
   const id = crypto.randomBytes(6).toString('hex');
@@ -1294,7 +1325,7 @@ DESCRIPCIÓN DE ORIGEN DE LA FOTO: "${tituloDescriptivoFoto}"
 
 REGLAS DE RECHAZO ESTRICTO ("aprobada": false):
 1. ACTUALIDAD Y VIGENCIA (${anioActual}): Rechazar inmediatamente si la foto muestra a exfuncionarios, expresidentes, figuras ya fallecidas, exentrenadores o eventos de años pasados cuando la noticia habla de un hecho actual en presente.
-2. RECHAZAR si está pixelada, si tiene zócalos de TV gigantes o si muestra a una persona/tema ajeno a la noticia.
+2. RECHAZAR INMEDIATAMENTE si está borrosa, desenfocada, pixelada, comprimida con artefactos, si es una captura de pantalla de celular o tiene zócalos de TV gigantes.
 3. RECHAZAR si es un videojuego, meme, caricatura o tiene caras deformadas por IA.
 4. SALVAVIDAS DE CARAS ("foco_vertical"): En la mitad inferior de la placa va el texto. Indicá "12%" si las caras están arriba, "22%" si están en el tercio superior o "35%" si están al medio, para que el titular jamás tape una cara.
 5. DETECTOR DE LOGO AJENO ("logo_esquina"): Si la foto es buena pero tiene un logo chiquito de otro diario en una esquina, aprobala e indicá en "logo_esquina": "arriba_izquierda", "arriba_derecha", "abajo_izquierda", "abajo_derecha" o "ninguno".
@@ -1384,8 +1415,8 @@ Devolvé SOLO este JSON:
 
 function construirUrlPollinationsHD(prompt) {
   const seed = Math.floor(Math.random() * 999999);
-  const promptSeguroSinCaras = `${prompt}, wide angle architectural or urban photojournalism exterior, NO HUMANS, NO PEOPLE, NO FACES, NO TEXT, photorealistic DSLR`;
-  return `https://image.pollinations.ai/prompt/${encodeURIComponent(promptSeguroSinCaras)}?width=1080&height=1080&nologo=true&seed=${seed}`;
+  const promptSeguroSinCaras = `${prompt}, editorial news photography, wide angle architectural or urban exterior, crisp focus, natural lighting, 8k DSLR, NO HUMANS, NO PEOPLE, NO FACES, NO TEXT, NO WATERMARK`;
+  return `https://image.pollinations.ai/prompt/${encodeURIComponent(promptSeguroSinCaras)}?model=flux&width=1280&height=1600&enhance=true&nologo=true&seed=${seed}`;
 }
 
 function generarTecladoTactil() {
@@ -1491,37 +1522,60 @@ async function transcribirAudioConGroq(audioUrl) {
   return (data.text || '').slice(0, 1800);
 }
 
-async function obtenerCandidatasRedesSociales() {
+async function obtenerCandidatasRedesSociales(categoriaFiltro = '') {
   try {
-    const queryRedes = '(site:instagram.com/p/ OR site:instagram.com/reel/ OR site:facebook.com) ("Caleta Olivia" OR "Claudio Vidal" OR "Río Gallegos" OR "Santa Cruz" OR "elcaletense" OR "infocaleta" OR "vocesyapuntes" OR "cortanoticias" OR "elcancillercom" OR "laderechadiario")';
-    const dataS = await llamarSerperApi('search', {
-      q: queryRedes,
-      gl: 'ar',
-      hl: 'es',
-      num: 10,
-      tbs: 'qdr:d'
-    });
-    if (!dataS || !Array.isArray(dataS.organic)) return [];
+    const queries = [
+      '(site:instagram.com/p/ OR site:instagram.com/reel/ OR site:facebook.com) ("Caleta Olivia" OR "Claudio Vidal" OR "Río Gallegos" OR "Santa Cruz" OR "elcaletense" OR "infocaleta" OR "vocesyapuntes")',
+      '(site:instagram.com/p/ OR site:instagram.com/reel/ OR site:facebook.com) ("Boca Juniors" OR "River Plate" OR "Selección Argentina" OR "Colapinto" OR "tycsports" OR "diarioole" OR "espnargentina")',
+      '(site:instagram.com/p/ OR site:instagram.com/reel/ OR site:facebook.com) ("Gran Hermano" OR "Wanda Nara" OR "China Suárez" OR "Luzu" OR "Olga" OR "cortanoticias" OR "elcancillercom" OR "filonewsok")'
+    ];
 
-    return dataS.organic.map(item => {
-      const esIg = item.link?.includes('instagram.com');
+    const seleccionadas = categoriaFiltro === 'deportes'
+      ? [queries[1]]
+      : categoriaFiltro === 'espectaculos'
+        ? [queries[2]]
+        : queries;
+
+    const respuestas = await Promise.all(
+      seleccionadas.map(q => llamarSerperApi('search', { q, gl: 'ar', hl: 'es', num: 8, tbs: 'qdr:d' }))
+    );
+
+    const todosOrganic = respuestas.flatMap(r => (r && Array.isArray(r.organic)) ? r.organic : []);
+    const vistos = new Set();
+    const resultados = [];
+
+    for (const item of todosOrganic) {
+      if (!item.link || vistos.has(item.link)) continue;
+      vistos.add(item.link);
+
+      const esIg = item.link.includes('instagram.com');
       const medioRed = esIg ? 'INSTAGRAM' : 'FACEBOOK';
       const snippetLimpio = (item.snippet || '').replace(/\s{2,}/g, ' ').trim();
       const tituloBase = (item.title || '').replace(/\s*\|\s*Instagram|\s*-\s*Facebook/gi, '').trim();
-      const tituloFinal = snippetLimpio.length > 35 ? snippetLimpio.slice(0, 130) : tituloBase;
+      const tituloFinal = snippetLimpio.length > 35 ? snippetLimpio.slice(0, 135) : tituloBase;
+      if (tituloFinal.length <= 20) continue;
 
-      return {
+      const fullTxt = `${tituloBase} ${snippetLimpio}`;
+      const catOrig = /caleta|santa cruz|vidal|gallegos|truncado|las heras/i.test(fullTxt)
+        ? 'regional'
+        : (/boca|river|selecci[óo]n|colapinto|f[úu]tbol|messi|tyc|ol[ée]|espn/i.test(fullTxt)
+          ? 'deportes'
+          : (esTemaFarandula(fullTxt) || /gran hermano|luzu|olga|filonews|show|m[úu]sica/i.test(fullTxt) ? 'espectaculos' : 'nacional'));
+
+      resultados.push({
         titulo: tituloFinal,
         link: item.link,
         medio: `${medioRed} (${tituloBase.slice(0, 22)})`,
-        categoriaOrigen: /caleta|santa cruz|vidal|gallegos|truncado|las heras/i.test(`${tituloBase} ${snippetLimpio}`) ? 'regional' : 'nacional',
-        fotoRss: '',
+        categoriaOrigen: catOrig,
+        fotoRss: item.thumbnailUrl || item.imageUrl || '',
         bajadaRss: `${tituloBase}. ${snippetLimpio}`,
         fechaPub: new Date().toISOString(),
-        antiguedadTexto: item.date || 'En redes (últimas hs)',
-        antiguedadMinutos: 40
-      };
-    }).filter(c => c.titulo.length > 20);
+        antiguedadTexto: item.date || 'Fresco en redes',
+        antiguedadMinutos: 25
+      });
+    }
+
+    return resultados.slice(0, 10);
   } catch (e) {
     return [];
   }
@@ -1558,9 +1612,10 @@ function expandirUrlImagenAltaResolucion(url) {
   if (!url) return '';
   return url
     .replace(/&amp;/g, '&')
-    .replace(/-\d{2,3}x\d{2,3}(?=\.(?:jpg|jpeg|png|webp))/i, '')
-    .replace(/([?&](?:w|width)=)\d{2,3}\b/gi, '$11200')
-    .replace(/([?&](?:h|height)=)\d{2,3}\b/gi, '$1800');
+    .replace(/-\d{2,4}x\d{2,4}(?=\.(?:jpg|jpeg|png|webp))/i, '')
+    .replace(/([?&])(?:resize|fit)=\d+%2C\d+&?/gi, '$1')
+    .replace(/([?&])(?:w|width|h|height|quality|q)=\d+&?/gi, '$1')
+    .replace(/[?&]$/, '');
 }
 
 async function extraerNoticiaDeLink(url, tituloParaResolver = '', medioParaResolver = '') {
@@ -1793,9 +1848,10 @@ function ordenarCandidatasRelevantes(candidatas, ignorarHistorial = false) {
 
   const regexDescartar = /pron[óo]stico de lluvia|pron[óo]stico del tiempo|c[óo]mo estar[áa] el clima|clima hoy en|tiempo hoy en|qu[ée] dice el servicio meteorol[óo]gico para hoy|hor[óo]scopo|quiniela|loter[íi]a|crucigrama|efem[ée]rides|receta|tarot|predicciones|a qu[ée] hora juega|d[óo]nde ver en vivo/i;
   const regexPrioridadMaxima = /caleta olivia|santa cruz|claudio vidal|ruta 3|ruta nacional 3|ram[óo]n santos|zona norte|pico truncado|las heras|r[íi]o gallegos|ypf|petr[óo]leo|servicios p[úu]blicos|distrigas|acueducto/i;
-  const regexImpactoNacional = /milei|d[óo]lar|inflaci[óo]n|anses|jubilados|combustible|nafta|sueldo|paro|corte|tarifa|impuesto|banco central|selecci[óo]n argentina|boca|river|messi|colapinto|gobierno|empresarios|salarios|diputados|senado|reforma|paso/i;
+  const regexImpactoNacional = /milei|d[óo]lar|inflaci[óo]n|anses|jubilados|combustible|nafta|sueldo|paro|corte|tarifa|impuesto|banco central|gobierno|empresarios|salarios|diputados|senado|reforma|paso/i;
+  const regexDeportesTop = /boca|river|selecci[óo]n argentina|messi|scaloni|colapinto|f[úu]tbol|gol|cl[áa]sico|libertadores|sudamericana|eliminatorias|champions|racing|independiente|san lorenzo|hurac[áa]n|v[ée]lez|talleres|belgrano|chiqui tapia|afa/i;
   const regexImpactoMundial = /urgente|terremoto|sismo|guerra|ataque|misil|atentado|papa le[óo]n|trump|estados unidos|israel|iran|rusia|ucrania|onu|crisis|hist[óo]rico/i;
-  const regexBombasEspectaculos = /wanda|icardi|china su[áa]rez|tinelli|susana|mirtha|gran hermano|lam|esc[áa]ndalo|separaci[óo]n|denuncia|luck ra|tiago pzk|la joaqui|duki|mar[íi]a becerra|l-gante|occhiato|granados/i;
+  const regexBombasEspectaculos = /wanda|icardi|china su[áa]rez|tinelli|susana|mirtha|gran hermano|lam|esc[áa]ndalo|separaci[óo]n|denuncia|luck ra|tiago pzk|la joaqui|duki|mar[íi]a becerra|l-gante|occhiato|granados|luzu|olga|netflix|viral|trending/i;
 
   const conConsenso = calcularConsensoPorCandidata(candidatas);
 
@@ -1806,28 +1862,59 @@ function ordenarCandidatasRelevantes(candidatas, ignorarHistorial = false) {
     return true;
   });
 
-  return disponibles.map(c => {
-    let puntos = 10;
+  const puntuadas = disponibles.map(c => {
+    let puntos = 12;
     const farandula = c.categoriaOrigen === 'espectaculos' || esTemaFarandula(`${c.titulo} ${c.bajadaRss}`);
-    if (regexPrioridadMaxima.test(c.titulo)) puntos += 55;
-    if (c.categoriaOrigen === 'regional' && !farandula) puntos += 30;
-    if (regexImpactoNacional.test(c.titulo) && !farandula) puntos += 35;
-    if (c.categoriaOrigen === 'internacional' && !farandula) puntos += regexImpactoMundial.test(c.titulo) ? 38 : 10;
-    if (farandula) puntos += regexBombasEspectaculos.test(c.titulo) ? 14 : -5;
+    const deporte = c.categoriaOrigen === 'deportes' || regexDeportesTop.test(`${c.titulo} ${c.bajadaRss}`);
+    const tendencia = c.categoriaOrigen === 'tendencias';
 
-    if (c.consensoMedios >= 3 && !farandula) puntos += 40;
-    else if (c.consensoMedios === 2 && !farandula) puntos += 18;
+    if (regexPrioridadMaxima.test(c.titulo)) puntos += 52;
+    if (c.categoriaOrigen === 'regional' && !farandula && !deporte) puntos += 28;
+    if (regexImpactoNacional.test(c.titulo) && !farandula && !deporte) puntos += 30;
+    if (deporte) puntos += regexDeportesTop.test(c.titulo) ? 36 : 24;
+    if (farandula) puntos += regexBombasEspectaculos.test(c.titulo) ? 34 : 22;
+    if (tendencia) puntos += 26;
+    if (c.categoriaOrigen === 'internacional' && !farandula && !deporte) puntos += regexImpactoMundial.test(c.titulo) ? 34 : 14;
 
-    if (!c.link.includes('news.google.com')) puntos += 25;
-    if (c.fotoRss) puntos += 20;
+    if (c.consensoMedios >= 3) puntos += 36;
+    else if (c.consensoMedios === 2) puntos += 18;
 
-    if (c.antiguedadMinutos <= 45) puntos += 40;
-    else if (c.antiguedadMinutos <= 120) puntos += 25;
-    else if (c.antiguedadMinutos <= 300) puntos += 10;
+    if (!c.link.includes('news.google.com')) puntos += 20;
+    if (c.fotoRss) puntos += 18;
+
+    if (c.antiguedadMinutos <= 45) puntos += 38;
+    else if (c.antiguedadMinutos <= 120) puntos += 24;
+    else if (c.antiguedadMinutos <= 300) puntos += 12;
     else if (c.antiguedadMinutos > 720) puntos -= 15;
 
-    return { ...c, puntos };
+    const rubro = farandula ? 'espectaculos' : (deporte ? 'deportes' : (tendencia ? 'tendencias' : c.categoriaOrigen));
+    return { ...c, puntos, rubro };
   }).sort((a, b) => b.puntos - a.puntos);
+
+  // Mezcla inteligente por rubro para que .top y .radar no tiren 100% política y alternen Regional, Nacional, Deportes y Espectáculos/Tendencias
+  const porRubro = { regional: [], nacional: [], deportes: [], espectaculos: [], tendencias: [], internacional: [] };
+  for (const item of puntuadas) {
+    const r = porRubro[item.rubro] ? item.rubro : 'nacional';
+    porRubro[r].push(item);
+  }
+
+  const resultadoBalanceado = [];
+  const ordenTurnos = ['regional', 'deportes', 'espectaculos', 'nacional', 'tendencias', 'internacional'];
+  let idxTurno = 0;
+  let rondasSinAgregar = 0;
+
+  while (resultadoBalanceado.length < puntuadas.length && rondasSinAgregar < ordenTurnos.length) {
+    const r = ordenTurnos[idxTurno % ordenTurnos.length];
+    idxTurno++;
+    if (porRubro[r].length > 0) {
+      resultadoBalanceado.push(porRubro[r].shift());
+      rondasSinAgregar = 0;
+    } else {
+      rondasSinAgregar++;
+    }
+  }
+
+  return resultadoBalanceado;
 }
 
 async function obtenerDatosClimaCaleta() {
@@ -1880,14 +1967,14 @@ async function obtenerDatosMercadosEnVivo() {
 }
 
 function optimizarFotoConCloudinary(fotoUrl, expandir = false, alto = 1080) {
-  const cloudName = process.env.CLOUDINARY_CLOUD_NAME;
+  const cloudName = (process.env.CLOUDINARY_CLOUD_NAME || '').trim();
   if (!cloudName || !fotoUrl || !fotoUrl.startsWith('http') || fotoUrl.includes('res.cloudinary.com')) return fotoUrl;
 
   const hFinal = alto === 1920 ? 2560 : 1440;
   if (expandir) {
-    return `https://res.cloudinary.com/${cloudName}/image/fetch/c_pad,w_1440,h_${hFinal},b_gen_fill,e_improve,e_sharpen:80,f_jpg,q_92/${encodeURIComponent(fotoUrl)}`;
+    return `https://res.cloudinary.com/${cloudName}/image/fetch/c_pad,w_1440,h_${hFinal},b_gen_fill,e_upscale,e_improve,e_sharpen:100,f_jpg,q_95/${encodeURIComponent(fotoUrl)}`;
   }
-  return `https://res.cloudinary.com/${cloudName}/image/fetch/c_fill,g_auto:faces,w_1440,h_${hFinal},e_improve,e_sharpen:80,f_jpg,q_92/${encodeURIComponent(fotoUrl)}`;
+  return `https://res.cloudinary.com/${cloudName}/image/fetch/c_fill,g_auto:faces,w_1440,h_${hFinal},e_upscale,e_improve,e_sharpen:100,f_jpg,q_95/${encodeURIComponent(fotoUrl)}`;
 }
 
 function esUrlDeArchivoViejo(url) {
@@ -1902,52 +1989,62 @@ function esUrlDeArchivoViejo(url) {
   return false;
 }
 
-async function descargarYValidarImagen(url, timeoutMs = 5500, tituloDescriptivo = '') {
+async function descargarYValidarImagen(url, timeoutMs = 6000, tituloDescriptivo = '', exigirUltraHd = true) {
   if (!url) return null;
-  if (url.startsWith('data:image/')) return { url, dataUrl: url, tituloDescriptivo };
+  if (url.startsWith('data:image/')) return { url, dataUrl: url, tituloDescriptivo, width: 1440, height: 1080, scoreCalidad: 1555200 };
   if (!url.startsWith('http')) return null;
-  if (/logo|favicon|avatar|placeholder|default|icon|sprite|blank|1x1|banner-site|thumb/i.test(url)) return null;
+  if (/logo|favicon|avatar|placeholder|default|icon|sprite|blank|1x1|banner-site|thumb|scaled-\d{2,3}/i.test(url)) return null;
   if (DOMINIOS_PROHIBIDOS_IMG.test(url) || DOMINIOS_PROHIBIDOS_IMG.test(tituloDescriptivo)) return null;
 
   const urlExpandida = expandirUrlImagenAltaResolucion(url);
+  const minWidth = exigirUltraHd ? 920 : 720;
+  const minHeight = exigirUltraHd ? 500 : 420;
+  const minBytes = exigirUltraHd ? 52000 : 32000;
 
-  const intentarDescarga = async (targetUrl) => {
+  const intentarDescarga = async (targetUrl, esCloudinary = false) => {
     const resp = await fetch(targetUrl, {
       redirect: 'follow',
       signal: AbortSignal.timeout(timeoutMs),
       headers: {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-        'Accept': 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8'
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+        'Accept': 'image/jpeg,image/png,image/webp,image/*;q=0.8'
       }
     });
     if (!resp.ok) return null;
     const contentType = (resp.headers.get('content-type') || 'image/jpeg').split(';')[0].trim();
-    if (!contentType.startsWith('image/') || contentType.includes('svg')) return null;
+    if (!contentType.startsWith('image/') || contentType.includes('svg') || contentType.includes('gif')) return null;
     const buffer = Buffer.from(await resp.arrayBuffer());
-    if (buffer.length < 32000 || buffer.length > 10 * 1024 * 1024) return null;
+    if (buffer.length < minBytes || buffer.length > 12 * 1024 * 1024) return null;
 
     const dims = obtenerDimensionesBuffer(buffer);
-    if (dims && (dims.width < 760 || dims.height < 440)) {
+    if (!dims || dims.width < minWidth || dims.height < minHeight) {
       return null;
     }
+
+    const ratio = dims.width / Math.max(1, dims.height);
+    if (ratio > 2.6 || ratio < 0.45) return null;
 
     return {
       url: urlExpandida,
       dataUrl: `data:${contentType};base64,${buffer.toString('base64')}`,
       bytes: buffer.length,
-      width: dims ? dims.width : 1080,
-      height: dims ? dims.height : 720,
+      width: dims.width,
+      height: dims.height,
+      scoreCalidad: dims.width * dims.height + (esCloudinary ? 200000 : 0),
       tituloDescriptivo
     };
   };
 
   try {
+    const originalCheck = await intentarDescarga(urlExpandida, false);
+    if (!originalCheck) return null;
+
     const urlCloudinary = optimizarFotoConCloudinary(urlExpandida, false, 1080);
     if (urlCloudinary !== urlExpandida) {
-      const desdeCloud = await intentarDescarga(urlCloudinary).catch(() => null);
+      const desdeCloud = await intentarDescarga(urlCloudinary, true).catch(() => null);
       if (desdeCloud) return desdeCloud;
     }
-    return await intentarDescarga(urlExpandida);
+    return originalCheck;
   } catch (e) {
     return null;
   }
@@ -1958,7 +2055,7 @@ async function obtenerCandidatasFotoWeb(consulta, urlsExcluidas = []) {
   verificarReinicioEstadisticasDia();
   const anioActual = new Date().getFullYear();
   const consultaLimpia = consulta.replace(/orcolandia|kukardo|mandril|casta/gi, '').trim();
-  const claveCache = consultaLimpia.toLowerCase();
+  const claveCache = `hd3_${consultaLimpia.toLowerCase()}`;
   const setExcluidas = new Set((urlsExcluidas || []).filter(Boolean));
   let itemsEncontrados = [];
 
@@ -1969,12 +2066,12 @@ async function obtenerCandidatasFotoWeb(consulta, urlsExcluidas = []) {
     }
   }
 
-  if (itemsEncontrados.length < 2) {
+  if (itemsEncontrados.length < 3) {
     const dataS = await llamarSerperApi('images', {
       q: `${consultaLimpia} ${anioActual}`,
       gl: 'ar',
       hl: 'es',
-      num: 10,
+      num: 12,
       tbs: 'isz:l,itp:photo,qdr:y'
     });
 
@@ -1983,14 +2080,16 @@ async function obtenerCandidatasFotoWeb(consulta, urlsExcluidas = []) {
       for (const img of dataS.images) {
         if (
           img.imageUrl &&
-          (img.imageWidth || 800) >= 650 &&
+          (img.imageWidth || 0) >= 950 &&
+          (img.imageHeight || 0) >= 520 &&
           !esUrlDeArchivoViejo(img.imageUrl) &&
           !DOMINIOS_PROHIBIDOS_IMG.test(img.imageUrl) &&
           !DOMINIOS_PROHIBIDOS_IMG.test(img.title || '')
         ) {
-          nuevos.push({ url: img.imageUrl, desc: img.title || consultaLimpia });
+          nuevos.push({ url: img.imageUrl, desc: img.title || consultaLimpia, w: img.imageWidth || 1000 });
         }
       }
+      nuevos.sort((a, b) => (b.w || 0) - (a.w || 0));
       if (nuevos.length > 0) {
         cacheImagenes24h[claveCache] = { ts: Date.now(), items: nuevos };
         guardarCacheImagenes24h();
@@ -2001,7 +2100,7 @@ async function obtenerCandidatasFotoWeb(consulta, urlsExcluidas = []) {
 
   if (itemsEncontrados.length < 3) {
     try {
-      const apiWiki = `https://es.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(consultaLimpia)}&gsrlimit=3&prop=pageimages&piprop=original&format=json`;
+      const apiWiki = `https://es.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(consultaLimpia)}&gsrlimit=4&prop=pageimages&piprop=original&format=json`;
       const respW = await fetch(apiWiki, {
         signal: AbortSignal.timeout(4000),
         headers: { 'User-Agent': 'ElRegistroSurBot/1.0 (https://elregistrosur.com.ar)' }
@@ -2010,48 +2109,21 @@ async function obtenerCandidatasFotoWeb(consulta, urlsExcluidas = []) {
         const dataW = await respW.json();
         for (const p of Object.values(dataW?.query?.pages || {})) {
           const orig = p?.original?.source;
-          if (orig && !setExcluidas.has(orig) && /\.(?:jpg|jpeg|png|webp)$/i.test(orig) && !/coat_of_arms|escudo|flag|bandera|map|mapa|locator|signature|firma/i.test(orig)) {
-            itemsEncontrados.push({ url: orig, desc: `Wikipedia: ${p.title}` });
+          const wOrig = p?.original?.width || 0;
+          if (orig && wOrig >= 900 && !setExcluidas.has(orig) && /\.(?:jpg|jpeg|png|webp)$/i.test(orig) && !/coat_of_arms|escudo|flag|bandera|map|mapa|locator|signature|firma/i.test(orig)) {
+            itemsEncontrados.push({ url: orig, desc: `Wikipedia: ${p.title}`, w: wOrig });
           }
         }
       }
     } catch (e) {}
   }
 
-  if (itemsEncontrados.length < 3) {
-    try {
-      const bingUrl = `https://www.bing.com/images/async?q=${encodeURIComponent(consultaLimpia + ' ' + anioActual)}&qft=+filterui:imagesize-large+filterui:photo-photo&first=0&count=12&mmasync=1`;
-      const resp = await fetch(bingUrl, {
-        signal: AbortSignal.timeout(4500),
-        headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' }
-      });
-      const html = await resp.text();
-      const matches = [
-        ...html.matchAll(/murl&quot;:&quot;(https?:\/\/[^&"]+)&quot;[\s\S]{0,300}?t&quot;:&quot;([^&"]*)&quot;/gi),
-        ...html.matchAll(/murl&quot;:&quot;(https?:\/\/[^&"]+)&quot;/gi)
-      ];
-      const vistos = new Set();
-      for (const m of matches) {
-        const murl = m[1];
-        const tituloImg = m[2] || consultaLimpia;
-        if (
-          murl &&
-          !vistos.has(murl) &&
-          !setExcluidas.has(murl) &&
-          !esUrlDeArchivoViejo(murl) &&
-          /\.(?:jpg|jpeg|png|webp)(?:\?|$)/i.test(murl) &&
-          !DOMINIOS_PROHIBIDOS_IMG.test(murl) &&
-          !DOMINIOS_PROHIBIDOS_IMG.test(tituloImg)
-        ) {
-          vistos.add(murl);
-          itemsEncontrados.push({ url: murl, desc: tituloImg });
-        }
-      }
-    } catch (e) {}
-  }
-
-  const descargadas = await Promise.all(itemsEncontrados.slice(0, 3).map(it => descargarYValidarImagen(it.url, 4500, it.desc)));
-  return descargadas.filter(Boolean);
+  const descargadas = await Promise.all(
+    itemsEncontrados.slice(0, 6).map(it => descargarYValidarImagen(it.url, 5500, it.desc, true))
+  );
+  return descargadas
+    .filter(Boolean)
+    .sort((a, b) => (b.scoreCalidad || 0) - (a.scoreCalidad || 0));
 }
 
 async function auditarYResolverImagen({
@@ -2090,7 +2162,7 @@ async function auditarYResolverImagen({
     }
   }
 
-  const colaConsultas = [...new Set([...busquedasSugeridas.filter(Boolean), titulo])].slice(0, 2);
+  const colaConsultas = [...new Set([...busquedasSugeridas.filter(Boolean), titulo])].slice(0, 3);
 
   for (const queryWeb of colaConsultas) {
     const candidatasWeb = await obtenerCandidatasFotoWeb(queryWeb, urlsExcluidas);
@@ -2183,6 +2255,7 @@ Devolvé ÚNICAMENTE este objeto JSON plano (sin arrays adentro):
   "busqueda_foto_web": "Nombre propio actual del protagonista o escenario + ${anioActual}",
   "busqueda_foto_secundaria": "Segundo protagonista actual o escenario complementario",
   "busqueda_foto_institucional": "Edificio oficial o escenario físico real",
+  "busqueda_foto_ingles": "Clean English news agency search query for high-res photo (e.g. Boca Juniors La Bombonera stadium match)",
   "prompt_imagen_ia": "Wide angle exterior photojournalism prompt in English showing the real physical building or setting, NO PEOPLE, NO FACES, NO TEXT"
 }`;
 
@@ -2489,7 +2562,7 @@ async function armarNoticiaDesdeCandidata(elegida, exigirFotoReal = false, forza
   const yaSubido = await verificarContenidoYaSubido({ url: elegida.link || '', titulo: elegida.titulo || '' });
   if (yaSubido) return null;
 
-  registrarTemaEnviado(elegida.titulo);
+  registrarTemaEnviado(elegida.titulo, true);
 
   const [extraido, contextoObj] = await Promise.all([
     extraerNoticiaDeLink(elegida.link, elegida.titulo, elegida.medio),
@@ -2526,6 +2599,7 @@ async function armarNoticiaDesdeCandidata(elegida, exigirFotoReal = false, forza
     busquedasSugeridas: [
       noticiaIA.busqueda_foto_web,
       noticiaIA.busqueda_foto_secundaria,
+      noticiaIA.busqueda_foto_ingles,
       noticiaIA.busqueda_foto_institucional
     ],
     promptIaSugerido: noticiaIA.prompt_imagen_ia
@@ -2597,22 +2671,32 @@ async function generarDatosRadar(forzar = false) {
   const candidatas = await obtenerTodasLasCandidatasRadar();
   if (candidatas.length === 0) return null;
 
+  // Primero buscamos noticias 100% nuevas que NO hayan salido nunca en .radar ni se hayan publicado
   let ordenadas = ordenarCandidatasRelevantes(candidatas, false);
-  if (ordenadas.length === 0 && forzar) {
-    ordenadas = ordenarCandidatasRelevantes(candidatas, true);
+
+  // Si se agotaron las frescas de RSS, buscamos frescas de Instagram y Facebook antes de repetir nada
+  if (ordenadas.length === 0) {
+    const redesFrescas = await obtenerCandidatasRedesSociales();
+    ordenadas = redesFrescas.filter(c => !noticiasEnviadasRadar.has(c.titulo) && !esTemaRepetido(c.titulo));
   }
+
   if (ordenadas.length === 0) return null;
 
-  ultimasTopCandidatas = ordenadas.slice(0, 5);
+  ultimasTopCandidatas = ordenadas.slice(0, 10);
 
-  for (const elegida of ordenadas.slice(0, 4)) {
+  for (const elegida of ordenadas.slice(0, 6)) {
     const farandula = elegida.categoriaOrigen === 'espectaculos' || esTemaFarandula(`${elegida.titulo} ${elegida.bajadaRss}`);
     const esUrgentePorConsenso = !farandula && (elegida.consensoMedios || 1) >= 3 && elegida.antiguedadMinutos <= 45;
     const resultado = await armarNoticiaDesdeCandidata(elegida, true, esUrgentePorConsenso);
     if (resultado) return resultado;
   }
 
-  return await armarNoticiaDesdeCandidata(ordenadas[0], false, false);
+  for (const elegida of ordenadas.slice(0, 4)) {
+    const resultado = await armarNoticiaDesdeCandidata(elegida, false, false);
+    if (resultado) return resultado;
+  }
+
+  return null;
 }
 
 async function asegurarBorradorActivo() {
@@ -3201,52 +3285,117 @@ async function manejarPedidoGenerar(req, res) {
     }
 
     if (comando === 'comandos' || comando === 'ayuda') {
-      const textoAyuda = `🤖 COMANDOS Y EDITOR DE EL REGISTRO SUR (v13.0):\n\n🔎 BÚSQUEDA Y RADAR:\n.top (o .lista) → Top 5 de los 37 portales web (.1 a .5)\n.redes (o .ig / .fb) → Top 5 posteos en Instagram y Facebook (.1 a .5)\n.radar → Arma directo la noticia más importante ahora\n.mercados (o .dolar) → Pizarra en vivo de Dólar Oficial, Blue, MEP y Energía\n.ruta3 / .clima / .resumen → Coberturas especiales\n\n🎨 MODOS VISUALES Y COMPOSICIÓN:\n.carrusel → 3 placas distintas (Portada + Claves + Cierre)\n.duelo → Pantalla dividida con 2 fotos y etiquetas flotantes\n.lupa → Recuadro flotante PIP con segunda foto\n.cronologia → Línea de tiempo de 3 pasos en placa\n.versus → Cuadro comparativo Antes vs. Ahora\n.servicios → Grilla utilitaria guardable para vecinos\n.cita / .dato → Frase textual o cifra gigante de impacto\n.auditar → Cambia la foto buscando una nueva sin repetir\n.expandir → Expande foto horizontal con fondo desenfocado\n.marca [crédito] → Estampa marca de agua en fotos de vecinos\n.historia → Formato vertical 9:16\n\n⚙️ GESTIÓN Y AHORRO:\n.encolar → Programa el boceto para salir en +2 horas\n.cola → Muestra las noticias programadas\n.estado → Muestra consumo de créditos y memoria\n.editar [cambio] → Corrige textos\n.publicar → Sube a Facebook e Instagram`;
+      const textoAyuda = `🤖 COMANDOS Y EDITOR DE EL REGISTRO SUR (v15.0 HD + CLAUDE):
+
+🔎 BÚSQUEDA Y RADAR (VARIADO Y SIN REPETIR):
+.top (o .lista) → Top 10 mezclado (Regional, Fútbol, Show, País) (.1 a .10)
+.futbol (o .deportes) → Top 10 de Boca, River, Selección, Colapinto y Liga (.1 a .10)
+.show (o .farandula) → Top 10 de Farándula, Streaming (Luzu/Olga), GH y Música (.1 a .10)
+.redes (o .ig / .fb) → Top 10 fresco de Instagram y Facebook (.1 a .10)
+.radar → Arma directo la noticia más importante sin repetir nunca
+.mercados (o .dolar) → Pizarra en vivo de Dólar Oficial, Blue, MEP y Energía
+.ruta3 / .clima / .resumen → Coberturas especiales
+
+🎨 MODOS VISUALES Y COMPOSICIÓN:
+.carrusel → 3 placas distintas (Portada + 3 Claves + Cierre)
+.duelo → Pantalla dividida con 2 fotos y etiquetas flotantes
+.lupa → Recuadro flotante PIP con segunda foto
+.cronologia → Línea de tiempo de 3 pasos en placa
+.versus → Cuadro comparativo Antes vs. Ahora
+.servicios → Grilla utilitaria guardable para vecinos
+.cita / .dato → Frase textual o cifra gigante de impacto
+.auditar [tema] → Cambia la foto buscando una nueva HD sin repetir
+.expandir → Expande foto horizontal con fondo desenfocado
+.marca [crédito] → Estampa marca de agua en fotos de vecinos
+.historia → Formato vertical 9:16
+.urgente / .normal → Acento rojo de alerta o celeste estándar
+.ia [escena] → Genera ilustración editorial Flux 4:5
+
+⚙️ GESTIÓN Y PUBLICACIÓN:
+.editar [cambio] → Corrige titular, bajada o copy con Claude
+.encolar → Programa el boceto para salir en +2 horas
+.cola → Muestra las noticias programadas
+.estado → Muestra motor IA activo, consumo de créditos y RAM
+.descartar → Borra el boceto actual y recupera el anterior
+.publicar → Sube a Facebook e Instagram vía Make`;
       await enviarMensajeTelegram(textoAyuda);
       return res.json({ ok: true, descartado: true, imagen_base64: '' });
     }
 
     if (comando === 'redes' || comando === 'ig' || comando === 'fb') {
-      const candidatasRedes = await obtenerCandidatasRedesSociales();
-      ultimasTopCandidatas = candidatasRedes.slice(0, 5);
+      const filtroRed = argumento.toLowerCase().includes('futbol') || argumento.toLowerCase().includes('deporte')
+        ? 'deportes'
+        : (argumento.toLowerCase().includes('show') || argumento.toLowerCase().includes('farandula') ? 'espectaculos' : '');
+      const candidatasRedes = await obtenerCandidatasRedesSociales(filtroRed);
+      ultimasTopCandidatas = candidatasRedes.slice(0, 10);
 
       if (ultimasTopCandidatas.length === 0) {
-        await enviarMensajeTelegram('🔎 No se detectaron posteos nuevos en las páginas de Instagram/Facebook monitoreadas.');
+        await enviarMensajeTelegram('🔎 No se detectaron posteos nuevos en Instagram/Facebook ahora. Probá .top para ver los portales.');
         return res.json({ ok: true, descartado: true, imagen_base64: '' });
       }
 
+      const iconosRubro = { regional: '📍', deportes: '⚽', espectaculos: '🎭', tendencias: '🔥', nacional: '🇦🇷', internacional: '🌎' };
       const listadoRedes = ultimasTopCandidatas.map((c, idx) =>
-        `${idx + 1}. [${c.medio} — ⏱️ ${c.antiguedadTexto}]\n${c.titulo}`
-      ).join('\n\n');
+        `${idx + 1}. ${iconosRubro[c.categoriaOrigen] || '📱'} [${c.medio} — ⏱️ ${c.antiguedadTexto}]
+${c.titulo}`
+      ).join('
 
-      await enviarMensajeTelegram(`📱 TOP 5 TENDENCIAS EN INSTAGRAM Y FACEBOOK:\n\n${listadoRedes}\n\n👉 Mandá .1, .2, .3, .4 o .5 para verificar y armar la placa.`);
+');
+
+      await enviarMensajeTelegram(`📱 TOP ${ultimasTopCandidatas.length} FRESCO EN INSTAGRAM Y FACEBOOK:
+
+${listadoRedes}
+
+👉 Mandá .1 al .${ultimasTopCandidatas.length} para armar la placa al instante.`);
       return res.json({ ok: true, descartado: true, imagen_base64: '' });
     }
 
-    if (comando === 'top' || comando === 'lista') {
+    if (comando === 'top' || comando === 'lista' || comando === 'futbol' || comando === 'deportes' || comando === 'show' || comando === 'farandula') {
       const candidatas = await obtenerTodasLasCandidatasRadar();
       let ordenadas = ordenarCandidatasRelevantes(candidatas, false);
-      if (ordenadas.length < 5) ordenadas = ordenarCandidatasRelevantes(candidatas, true);
-      ultimasTopCandidatas = ordenadas.slice(0, 5);
+      if (ordenadas.length < 8) ordenadas = ordenarCandidatasRelevantes(candidatas, true);
+
+      if (comando === 'futbol' || comando === 'deportes') {
+        ordenadas = ordenadas.filter(c => c.rubro === 'deportes' || c.categoriaOrigen === 'deportes');
+      } else if (comando === 'show' || comando === 'farandula') {
+        ordenadas = ordenadas.filter(c => c.rubro === 'espectaculos' || c.rubro === 'tendencias' || c.categoriaOrigen === 'espectaculos');
+      }
+
+      ultimasTopCandidatas = ordenadas.slice(0, 10);
 
       if (ultimasTopCandidatas.length === 0) {
-        await enviarMensajeTelegram('🔎 No se pudieron leer los portales en este momento.');
+        await enviarMensajeTelegram('🔎 No se pudieron leer noticias de esa sección en este momento.');
         return res.json({ ok: true, descartado: true, imagen_base64: '' });
       }
+
+      const iconosRubro = { regional: '📍', deportes: '⚽', espectaculos: '🎭', tendencias: '🔥', nacional: '🇦🇷', internacional: '🌎' };
+      const encabezadoTop = (comando === 'futbol' || comando === 'deportes')
+        ? '⚽ TOP FÚTBOL Y DEPORTES AHORA:'
+        : ((comando === 'show' || comando === 'farandula')
+          ? '🎭 TOP FARÁNDULA, STREAMING Y ENTRETENIMIENTO:'
+          : '🗞️ TOP 10 VARIADO EN VIVO (REGIONAL • FÚTBOL • SHOW • PAÍS):');
 
       const listadoTexto = ultimasTopCandidatas.map((c, idx) => {
         const tagConsenso = (c.consensoMedios || 1) >= 3 ? ` 🔥(${c.consensoMedios} medios)` : '';
-        return `${idx + 1}. [${c.medio}${tagConsenso} — ⏱️ ${c.antiguedadTexto}]\n${c.titulo}`;
-      }).join('\n\n');
+        const ico = iconosRubro[c.rubro || c.categoriaOrigen] || '📰';
+        return `${idx + 1}. ${ico} [${c.medio}${tagConsenso} — ⏱️ ${c.antiguedadTexto}]
+${c.titulo}`;
+      }).join('
 
-      await enviarMensajeTelegram(`🗞️ TOP 5 NOTICIAS MÁS RECIENTES (37 PORTALES):\n\n${listadoTexto}\n\n👉 Mandá .1, .2, .3, .4 o .5 para armar el boceto de la que quieras subir.`);
+');
+
+      await enviarMensajeTelegram(`${encabezadoTop}
+
+${listadoTexto}
+
+👉 Mandá .1 al .${ultimasTopCandidatas.length} para armar el boceto.`);
       return res.json({ ok: true, descartado: true, imagen_base64: '' });
     }
 
-    if (['1', '2', '3', '4', '5'].includes(comando)) {
+    if (['1', '2', '3', '4', '5', '6', '7', '8', '9', '10'].includes(comando)) {
       if (ultimasTopCandidatas.length === 0) {
         const candidatas = await obtenerTodasLasCandidatasRadar();
-        ultimasTopCandidatas = ordenarCandidatasRelevantes(candidatas, true).slice(0, 5);
+        ultimasTopCandidatas = ordenarCandidatasRelevantes(candidatas, true).slice(0, 10);
       }
       const idx = parseInt(comando, 10) - 1;
       const elegida = ultimasTopCandidatas[idx];
@@ -3256,7 +3405,7 @@ async function manejarPedidoGenerar(req, res) {
       }
       const armada = await armarNoticiaDesdeCandidata(elegida, false, false);
       if (!armada) {
-        await enviarMensajeTelegram('⚠️ La noticia elegida ya se había cubierto o no pasó la verificación de datos.');
+        await enviarMensajeTelegram('⚠️ Esa noticia no pasó la verificación de datos. Elegí otro número de la lista.');
         return res.json({ ok: true, descartado: true, imagen_base64: '' });
       }
       return responderConPlacaYCopyExtenso(res, {
@@ -3964,8 +4113,9 @@ async function manejarPedidoGenerar(req, res) {
       busquedaSecundaria = noticiaIA.busqueda_foto_secundaria || noticiaIA.busqueda_foto_institucional || '';
       busquedasSugeridas = [
         noticiaIA.busqueda_foto_web,
-        noticiaIA.busqueda_foto_secundaria,
-        noticiaIA.busqueda_foto_institucional
+      noticiaIA.busqueda_foto_secundaria,
+      noticiaIA.busqueda_foto_ingles,
+      noticiaIA.busqueda_foto_institucional
       ];
     }
 
