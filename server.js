@@ -2,15 +2,18 @@ const express = require('express');
 const puppeteer = require('puppeteer');
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
+const AnthropicPkg = require('@anthropic-ai/sdk');
+const Anthropic = AnthropicPkg.default || AnthropicPkg;
 
 const app = express();
 app.use(express.json({ limit: '25mb' }));
 app.use(express.urlencoded({ extended: true, limit: '25mb' }));
 
 const templateHtml = fs.readFileSync(path.join(__dirname, 'template.html'), 'utf-8');
-const TELEGRAM_TOKEN = '9253246227:AAFaJzhi3uxaoWLuxg9E0HZ4WfT0YdPts6w';
-const EDITOR_CHAT_ID = '6008268963';
-const PUBLIC_BASE_URL = (process.env.RENDER_EXTERNAL_URL || 'https://el-registro-sur.onrender.com').replace(/\/$/, '');
+const TELEGRAM_TOKEN = (process.env.TELEGRAM_BOT_TOKEN || process.env.TELEGRAM_TOKEN || '9253246227:AAFaJzhi3uxaoWLuxg9E0HZ4WfT0YdPts6w').trim();
+const EDITOR_CHAT_ID = (process.env.TELEGRAM_CHAT_ID || process.env.EDITOR_CHAT_ID || '6008268963').trim();
+const PUBLIC_BASE_URL = (process.env.RENDER_EXTERNAL_URL || 'https://el-registro-sur.onrender.com').replace(/\/+$/, '');
 
 const RUTA_CACHE_ESTADO = '/tmp/ultimo_estado_ers.json';
 const RUTA_CACHE_HISTORIAL = '/tmp/historial_radar_ers.json';
@@ -24,6 +27,16 @@ const CLAVES_SERPER_RESPALDO = [
   ['f1f58f1c20c52df9d24de', '6c5c2f83145253caff8'].join(''),
   ['1d4e4df6445b6228a0889', '4441911bc5f9ac2d4aa'].join('')
 ];
+
+// Claude principal + Supabase para evitar pisar publicaciones previas sin gastar tokens
+const ANTHROPIC_API_KEY_ENV = (process.env.ANTHROPIC_API_KEY || '').trim();
+const SUPABASE_URL_ENV = (process.env.SUPABASE_URL || '').trim().replace(/\/+$/, '');
+const SUPABASE_SERVICE_KEY_ENV = (process.env.SUPABASE_SERVICE_KEY || '').trim();
+const SUPABASE_TABLA_PUBLICADOS = (process.env.SUPABASE_PUBLICACIONES_TABLE || 'publicaciones_ers').trim();
+const anthropicCliente = ANTHROPIC_API_KEY_ENV ? new Anthropic({ apiKey: ANTHROPIC_API_KEY_ENV }) : null;
+
+const colaPreaprobacionReels = new Map();
+const clavesYaPublicadasPersistencia = new Set();
 
 // 37 Fuentes Web: Caleta Olivia, Santa Cruz, Cuenca Petrolera, Nacionales, Espectáculos y Agencias Mundiales
 const FUENTES_RSS_RADAR = [
@@ -67,7 +80,6 @@ const FUENTES_RSS_RADAR = [
 
 const DOMINIOS_PROHIBIDOS_IMG = /bing\.com\/th|halo|xbox|playstation|nintendo|steam|epicgames|ign\.com|3djuegos|vandal|hobbyconsolas|meristation|kotaku|fandom|wikia|gamer|gaming|videojuego|minecraft|fortnite|gta|warthog|masterchief|meme|9gag|reddit|imgur|pinterest|deviantart|artstation|wallpaper|alphacoders|freepik|shutterstock|istock|vecteezy|flaticon|pngtree|tiktok|unsplash/i;
 
-// Lista negra de portales y programas para evitar menciones o hashtags de otros medios ("Cero Copiones")
 const MEDIOS_PROHIBIDOS_COPIAR = new Set([
   'opisantacruz', 'tiemposur', 'laopinionaustral', 'infocaleta', 'vocesyapuntes', 'lavanguardia',
   'lavanguardianoticias', 'lagaceta', 'ecosdelsur', 'nuevodia', 'eldiarionuevodia', 'winfosantacruz',
@@ -77,7 +89,6 @@ const MEDIOS_PROHIBIDOS_COPIAR = new Set([
   'dw', 'france24', 'paparazzi', 'exitoina', 'pronto', 'desayunoamericano', 'intrusos', 'cortanoticias', 'elcanciller'
 ]);
 
-// Detector estricto de temas de farándula para que jamás salgan como URGENTE / NACIONAL
 const REGEX_FARANDULA = /\b(wanda\s*nara|china\s*su[áa]rez|mauro\s*icardi|icardi|[áa]ngel\s*de\s*brito|de\s*brito|yanina\s*latorre|lam\b|marcelo\s*tinelli|tinelli|gran\s*hermano|l-gante|pampita|intrusos|paparazzi|exito[íi]na|far[áa]ndula|espect[áa]culos|chimento|medi[áa]tica|baila\s*conmigo|cantando)\b/i;
 
 function esTemaFarandula(texto) {
@@ -148,6 +159,140 @@ let ultimoComandoTimestamp = 0;
 let indiceClaveGroq = 0;
 let indiceClaveSerper = 0;
 
+function normalizarUrlCanon(u = '') {
+  try {
+    const parsed = new URL(String(u || '').trim());
+    parsed.search = '';
+    parsed.hash = '';
+    return parsed.toString().toLowerCase().replace(/\/+$/, '');
+  } catch (e) {
+    return String(u || '').trim().toLowerCase().replace(/\/+$/, '');
+  }
+}
+
+function construirClavesUnicasItem({ url = '', videoUrl = '', mediaId = '', titulo = '' }) {
+  const claves = [];
+  const u1 = normalizarUrlCanon(url);
+  const u2 = normalizarUrlCanon(videoUrl);
+  if (u1) claves.push(`url:${u1}`);
+  if (u2) claves.push(`vid:${u2}`);
+  if (mediaId) claves.push(`mid:${String(mediaId).trim().toLowerCase()}`);
+  const tema = String(titulo || '')
+    .toLowerCase()
+    .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .split(/\s+/).filter(w => w.length > 3).slice(0, 6).sort().join('_');
+  if (tema) claves.push(`tema:${tema}`);
+  return claves;
+}
+
+async function consultarSupabaseYaPublicado(claves = []) {
+  if (!SUPABASE_URL_ENV || !SUPABASE_SERVICE_KEY_ENV || !claves.length) return false;
+  try {
+    const inList = claves.map(c => `"${c.replace(/"/g, '')}"`).join(',');
+    const url = `${SUPABASE_URL_ENV}/rest/v1/${SUPABASE_TABLA_PUBLICADOS}?select=clave_unica&clave_unica=in.(${encodeURIComponent(inList)})&limit=1`;
+    const resp = await fetch(url, {
+      signal: AbortSignal.timeout(4000),
+      headers: {
+        apikey: SUPABASE_SERVICE_KEY_ENV,
+        Authorization: `Bearer ${SUPABASE_SERVICE_KEY_ENV}`
+      }
+    });
+    if (!resp.ok) return false;
+    const rows = await resp.json();
+    return Array.isArray(rows) && rows.length > 0;
+  } catch (e) {
+    return false;
+  }
+}
+
+async function guardarEnSupabaseYaPublicado({ claves = [], tipo = '', titulo = '', url = '' }) {
+  if (!SUPABASE_URL_ENV || !SUPABASE_SERVICE_KEY_ENV || !claves.length) return;
+  try {
+    const filas = claves.map(clave_unica => ({
+      clave_unica,
+      tipo,
+      titulo: String(titulo || '').slice(0, 240),
+      url_origen: String(url || '').slice(0, 500),
+      publicado_en: new Date().toISOString()
+    }));
+    await fetch(`${SUPABASE_URL_ENV}/rest/v1/${SUPABASE_TABLA_PUBLICADOS}?on_conflict=clave_unica`, {
+      method: 'POST',
+      signal: AbortSignal.timeout(4000),
+      headers: {
+        'Content-Type': 'application/json',
+        Prefer: 'resolution=merge-duplicates',
+        apikey: SUPABASE_SERVICE_KEY_ENV,
+        Authorization: `Bearer ${SUPABASE_SERVICE_KEY_ENV}`
+      },
+      body: JSON.stringify(filas)
+    });
+  } catch (e) {}
+}
+
+async function verificarContenidoYaSubido({ url = '', videoUrl = '', mediaId = '', titulo = '' }) {
+  const claves = construirClavesUnicasItem({ url, videoUrl, mediaId, titulo });
+  for (const c of claves) {
+    if (clavesYaPublicadasPersistencia.has(c)) return true;
+  }
+  if (titulo && (noticiasEnviadasRadar.has(titulo) || esTemaRepetido(titulo))) {
+    return true;
+  }
+  if (await consultarSupabaseYaPublicado(claves)) {
+    claves.forEach(c => clavesYaPublicadasPersistencia.add(c));
+    return true;
+  }
+  return false;
+}
+
+async function registrarContenidoPublicado({ url = '', videoUrl = '', mediaId = '', titulo = '', tipo = '' }) {
+  const claves = construirClavesUnicasItem({ url, videoUrl, mediaId, titulo });
+  claves.forEach(c => clavesYaPublicadasPersistencia.add(c));
+  if (titulo) registrarTemaEnviado(titulo);
+  await guardarEnSupabaseYaPublicado({ claves, tipo, titulo, url: url || videoUrl });
+}
+
+function evaluarFiltroRapidoSinTokens({ titulo = '', resumen = '', url = '', videoUrl = '', duracionSeg = 0 }) {
+  const textoFull = `${titulo} ${resumen}`.trim();
+  if (!videoUrl) {
+    const palabrasUtiles = textoFull.split(/\s+/).filter(w => w.length > 2);
+    if (palabrasUtiles.length < 4) {
+      return { pasa: false, motivo: 'Contenido demasiado corto para noticia/flyer' };
+    }
+  }
+  if (videoUrl && Number(duracionSeg || 0) > 180) {
+    return { pasa: false, motivo: 'Video demasiado largo (>3 min) para Reel ágil' };
+  }
+  if (/hor[óo]scopo|quiniela|loter[íi]a|crucigrama|efem[ée]rides|receta|tarot/i.test(textoFull)) {
+    return { pasa: false, motivo: 'Contenido de relleno no prioritario para El Registro Sur' };
+  }
+  return { pasa: true, motivo: 'OK' };
+}
+
+function detectarRubroReelViral(texto = '') {
+  const norm = String(texto || '')
+    .toLowerCase()
+    .normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  if (/(politica|congreso|senado|diputados|presidente|milei|gobernador|vidal|intendente|elecciones|dnu|ley|justicia|corte|economia|inflacion|dolar|tarifas|paritaria)/.test(norm)) {
+    return 'POLÍTICA';
+  }
+  if (/(farandula|espectaculo|show|tv|streaming|stream|artista|cantante|influencer|escandalo|romance|separacion|gran hermano|wanda|icardi|china suarez|tinelli|de brito|lam|paparazzi)/.test(norm)) {
+    return 'FARÁNDULA';
+  }
+  if (/(caleta olivia|santa cruz|patagonia|ruta 3|comodoro|rio gallegos|urgente|alerta|corte|policial)/.test(norm)) {
+    return 'IMPORTANTE / REGIONAL';
+  }
+  return 'IMPORTANTE / VIRAL';
+}
+
+function evaluarCompatibilidadLateralVideo({ width = 0, height = 0, duration = 0 } = {}) {
+  if (Number(duration || 0) > 95) return { compatible: false, motivo: 'Duración larga para panel lateral' };
+  if (Number(width || 0) > 0 && Number(height || 0) > 0 && (Number(width) / Number(height)) > 1.35) {
+    return { compatible: false, motivo: 'Video muy apaisado; conviene encuadre superior' };
+  }
+  return { compatible: true, motivo: 'Compatible con panel lateral' };
+}
+
 function verificarReinicioEstadisticasDia() {
   const hoy = new Date().toLocaleDateString('es-AR', { timeZone: 'America/Argentina/Rio_Gallegos' });
   if (estadisticasDia.fecha !== hoy) {
@@ -161,10 +306,6 @@ function verificarReinicioEstadisticasDia() {
     };
   }
 }
-
-// ============================================================================
-// PERSISTENCIA EN DISCO (/tmp) Y NAVEGADOR PUPPETEER SINGLETON ANTI-CAÍDAS
-// ============================================================================
 
 let browserGlobal = null;
 let contadorRendersBrowser = 0;
@@ -338,7 +479,6 @@ function guardarEnColaBorradores(nuevoEstado) {
   persistirEstadoEnDisco(ultimoEstado);
 }
 
-// Autolimpieza de basura temporal de Chromium en Render cada 20 minutos
 setInterval(() => {
   try {
     const archivosTmp = fs.readdirSync('/tmp');
@@ -355,11 +495,117 @@ setInterval(() => {
   } catch (e) {}
 }, 20 * 60 * 1000);
 
-app.get('/ping', (req, res) => res.status(200).send('OK - El Registro Sur v13.0 Agencia Total Activo'));
+app.get('/ping', (req, res) => res.status(200).send('OK - El Registro Sur v13.0 Agencia Total + Claude Activo'));
 
-// ============================================================================
-// DICCIONARIOS, PINES GEOGRÁFICOS Y SANITIZADORES EDITORIALES
-// ============================================================================
+async function enviarPreaprobacionLinkReel({ titulo = '', url = '', videoUrl = '', mediaId = '', videoMeta = {} }) {
+  const id = crypto.randomBytes(6).toString('hex');
+  const rubro = detectarRubroReelViral(`${titulo} ${videoUrl}`);
+  const compat = evaluarCompatibilidadLateralVideo(videoMeta);
+  colaPreaprobacionReels.set(id, { id, rubro, titulo, url, videoUrl, mediaId, videoMeta, creadoEn: Date.now() });
+
+  const msg = [
+    `🎬 REEL CANDIDATO (${rubro}) — 0 TOKENS GASTADOS`,
+    `Revisá el link antes de editar o gastar tokens:`,
+    ``,
+    `📌 Tema: ${titulo || 'Clip viral de actualidad'}`,
+    `📐 Encuadre: ${compat.compatible ? 'Apto panel lateral' : 'Superior recomendado (' + compat.motivo + ')'}`,
+    ``,
+    `🔗 Link del video:`,
+    `${videoUrl}`
+  ].join('\n');
+
+  await fetch(`https://api.telegram.org/bot${TELEGRAM_TOKEN}/sendMessage`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      chat_id: EDITOR_CHAT_ID,
+      text: msg.slice(0, 4050),
+      reply_markup: {
+        inline_keyboard: [
+          [
+            { text: '✅ Sirve, editar con Claude', callback_data: `reel_ok:${id}` },
+            { text: '❌ Descartar (0 tokens)', callback_data: `reel_no:${id}` }
+          ]
+        ]
+      }
+    })
+  });
+
+  return { id, rubro };
+}
+
+app.post('/api/reel-candidato', async (req, res) => {
+  try {
+    const { titulo = '', resumen = '', url = '', videoUrl = '', video_url = '', mediaId = '', videoMeta = {}, forzar = false } = req.body || {};
+    const linkVideo = String(videoUrl || video_url || '').trim();
+    if (!linkVideo) {
+      return res.status(400).json({ ok: false, error: 'Falta videoUrl' });
+    }
+
+    const filtro = evaluarFiltroRapidoSinTokens({
+      titulo,
+      resumen,
+      url,
+      videoUrl: linkVideo,
+      duracionSeg: videoMeta.duration || 0
+    });
+    if (!forzar && !filtro.pasa) {
+      return res.json({ ok: true, omitido: true, tokens_gastados: 0, motivo: filtro.motivo });
+    }
+
+    const yaSubido = await verificarContenidoYaSubido({ url, videoUrl: linkVideo, mediaId, titulo });
+    if (!forzar && yaSubido) {
+      return res.json({ ok: true, omitido: true, tokens_gastados: 0, motivo: 'Ya subido antes o presente en historial' });
+    }
+
+    const id = crypto.randomBytes(6).toString('hex');
+    const rubro = detectarRubroReelViral(`${titulo} ${resumen} ${linkVideo}`);
+    const compat = evaluarCompatibilidadLateralVideo(videoMeta);
+    colaPreaprobacionReels.set(id, { id, rubro, titulo, url, videoUrl: linkVideo, mediaId, videoMeta, creadoEn: Date.now() });
+
+    const msg = [
+      `🎬 REEL CANDIDATO (${rubro}) — 0 TOKENS GASTADOS`,
+      `Revisá el link antes de editar o gastar tokens:`,
+      ``,
+      `📌 Tema: ${titulo || 'Clip viral de actualidad'}`,
+      `📐 Encuadre: ${compat.compatible ? 'Apto panel lateral' : 'Superior recomendado (' + compat.motivo + ')'}`,
+      ``,
+      `🔗 Link del video:`,
+      `${linkVideo}`
+    ].join('\n');
+
+    await fetch(`https://api.telegram.org/bot${TELEGRAM_TOKEN}/sendMessage`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        chat_id: EDITOR_CHAT_ID,
+        text: msg.slice(0, 4050),
+        reply_markup: {
+          inline_keyboard: [
+            [
+              { text: '✅ Sirve, editar con Claude', callback_data: `reel_ok:${id}` },
+              { text: '❌ Descartar (0 tokens)', callback_data: `reel_no:${id}` }
+            ]
+          ]
+        }
+      })
+    });
+
+    return res.json({ ok: true, estado: 'ESPERANDO_PREAPROBACION_LINK', tokens_gastados: 0, id, rubro });
+  } catch (e) {
+    return res.status(500).json({ ok: false, error: e.message });
+  }
+});
+
+app.post('/api/marcar-publicado', async (req, res) => {
+  try {
+    const { url = '', videoUrl = '', mediaId = '', titulo = '', tipo = 'existente' } = req.body || {};
+    await registrarContenidoPublicado({ url, videoUrl, mediaId, titulo, tipo });
+    return res.json({ ok: true, registrado: true });
+  } catch (e) {
+    return res.status(500).json({ ok: false, error: e.message });
+  }
+});
 
 const EMOJIS_SEGUROS_META = new Set([
   '🚨', '🔴', '🟠', '🟡', '🚧', '🚔', '🚒', '🚑', '🛑',
@@ -460,16 +706,12 @@ function detectarPinGeografico(texto) {
 function depurarEstiloPeriodistico(texto) {
   if (!texto) return '';
   return String(texto)
-    // 1. Elimina cualquier rótulo estructural interno ("Subtema clave:", "Copete:", "Desarrollo:")
     .replace(/^\s*(?:subtema\s*clave|subt[íi]tulo(?:\s*en\s*l[íi]nea)?|tema\s*[0-9]*|p[áa]rrafo\s*[0-9]*|copete|desarrollo|cierre(?:\s*informativo)?|conclusi[óo]n)\s*:\s*[^\n]*\n+/gim, '')
     .replace(/^\s*(?:subtema\s*clave|subt[íi]tulo(?:\s*en\s*l[íi]nea)?|p[áa]rrafo\s*[0-9]*|copete|desarrollo|cierre(?:\s*informativo)?|conclusi[óo]n)\s*:\s*/gim, '')
-    // 2. Corrige el error de conjunción en portugués/italiano ("e la actriz" -> "y la actriz", "e su acompañante" -> "y su acompañante")
     .replace(/\be\s+(?=(?:la|el|las|los|su|sus|un|una|mi|tu|al|del|en|con|por|para|que|se|no|más|mas|también|tambien|[a-hj-zA-HJ-ZáéóúñÁÉÓÚÑ])[a-zA-ZáéíóúñÁÉÍÓÚÑ]*\b)/g, 'y ')
     .replace(/\bE\s+(?=(?:LA|EL|LAS|LOS|SU|SUS|UN|UNA|AL|DEL|EN|CON|POR|PARA|[A-HJ-ZÁÉÓÚÑ])[A-ZÁÉÍÓÚÑ]*\b)/g, 'Y ')
-    // 3. Corrige siglas de Santa Cruz y frases incoherentes
     .replace(/Oficina de Desarrollo Urbano y Vivienda/gi, 'Instituto de Desarrollo Urbano y Vivienda')
     .replace(/del futbolista y su acompañante/gi, 'de Mauro Icardi y la China Suárez')
-    // 4. Elimina menciones a otros diarios en el cuerpo de la nota ("Cero Copiones")
     .replace(/\b(?:seg[úu]n\s+(?:inform[óo]|consign[óo]|public[óo]|revel[óo])|en\s+di[áa]logo\s+con|declar[óo]\s+a)\s+(?:OPI\s+Santa\s+Cruz|Tiempo\s*Sur|La\s+Opini[óo]n\s+Austral|InfoCaleta|Voces\s+y\s+Apuntes|El\s+Caletense|El\s+Diario\s+Nuevo\s+D[íi]a|ADNSUR|El\s+Patag[óo]nico|Infobae|Clar[íi]n|La\s+Naci[óo]n|Perfil|TN)\b[,]?/gi, 'según trascendió oficialmente')
     .replace(/\belogó\b/g, 'elogió')
     .replace(/\bElogó\b/g, 'Elogió')
@@ -545,7 +787,7 @@ function extraerDatoClaveAutomatico(estado) {
     return estado.dato_clave.trim().toUpperCase();
   }
   const fuente = `${estado.titulo || ''} ${estado.bajada || ''}`;
-  const matchMonto = fuente.match(/(?:USD|U\$S|\$)\s*\d+(?:[.,]\d+)?(?:\s*(?:MILLONES|MIL|BILLONES|M))?|\b\d+(?:[.,]\d+)?\s*(?:%|POR CIENTO|FAMILIAS|VOTOS|KM\/H|MILLONES|HORAS|DÍAS|LOCALIDADES|BARRIOS|EMPLEOS|POZOS|MW)\b/i);
+  const matchMonto = fuente.match(/(?:USD|U\$S|\$) *\d+(?:[.,]\d+)?(?: *(?:MILLONES|MIL|BILLONES|M))?|\b\d+(?:[.,]\d+)? *(?:%|POR CIENTO|FAMILIAS|VOTOS|KM\/H|MILLONES|HORAS|DÍAS|LOCALIDADES|BARRIOS|EMPLEOS|POZOS|MW)\b/i);
   if (matchMonto) return matchMonto[0].toUpperCase();
   if (estado.destacar && estado.destacar.length <= 18) return estado.destacar.toUpperCase();
   return 'CIFRA CLAVE';
@@ -556,7 +798,7 @@ function extraerAutorCitaAutomatico(estado) {
     return estado.autor_cita.trim().toUpperCase();
   }
   const fuente = `${estado.bajada || ''} ${estado.copy || ''}`;
-  const matchRol = fuente.match(/\b(?:el gobernador|la gobernadora|el intendente|la intendenta|el presidente|el ministro|la ministra|el concejal|la concejala|el diputado|la diputada|el senador|la senadora|el empresario|la empresaria|el conductor|la conductora|la actriz|el actor|la delegada|el delegado|el titular|el vocero|el candidato|la candidata)\s+[A-ZÁÉÍÓÚÑ][a-záéíóúñ]+(?:\s+[A-ZÁÉÍÓÚÑ][a-záéíóúñ]+)?/i);
+  const matchRol = fuente.match(/\b(?:el gobernador|la gobernadora|el intendente|la intendenta|el presidente|el ministro|la ministra|el concejal|la concejala|el diputado|la diputada|el senador|la senadora|el empresario|la empresaria|el conductor|la conductora|la actriz|el actor|la delegada|el delegado|el titular|el vocero|el candidato|la candidata) +[A-ZÁÉÍÓÚÑ][a-záéíóúñ]+(?: +[A-ZÁÉÍÓÚÑ][a-záéíóúñ]+)?/i);
   if (matchRol) return matchRol[0].toUpperCase();
   return estado.categoria || 'DEFINICIÓN EDITORIAL';
 }
@@ -650,8 +892,8 @@ function limpiarEmojis(texto) {
     String(texto)
       .replace(/[\u{1F1E6}-\u{1F1FF}]{2}/gu, '')
       .replace(/[\p{Emoji_Presentation}\p{Extended_Pictographic}\uFE0F\u200D]/gu, '')
-      .replace(/^\s*(?:[0-9]+[\)\.\-]|\bL[íi]nea\s*[0-9]+\s*:|\bP[áa]rrafo\s*[0-9]+\s*:)\s*/gim, '')
-      .replace(/\s{2,}/g, ' ')
+      .replace(/^\s*(?:[0-9]+[\)\.\-]|\bL[íi]nea * [0-9]+ *:|\bP[áa]rrafo * [0-9]+ *:) */gim, '')
+      .replace(/ {2,}/g, ' ')
       .trim()
   );
 }
@@ -683,16 +925,16 @@ function filtrarEmojisSegurosRedes(texto) {
 
   limpio = limpio.replace(/[\p{Emoji_Presentation}\p{Extended_Pictographic}]/gu, (m) => EMOJIS_SEGUROS_META.has(m) ? m : '');
   limpio = limpio
-    .replace(/^\s*(?:[0-9]+[\)\.\-]|\bL[íi]nea\s*[0-9]+\s*:|\bP[áa]rrafo\s*[0-9]+\s*:|\bTitular\s*:|\bCierre\s*:|\bSubtema\s*clave\s*:)\s*/gim, '')
+    .replace(/^\s*(?:[0-9]+[\)\.\-]|\bL[íi]nea * [0-9]+ *:|\bP[áa]rrafo * [0-9]+ *:|\bTitular *:|\bCierre *:|\bSubtema * clave *:) */gim, '')
     .replace(/\n---\n/g, '\n\n')
     .replace(/[ \t]{2,}/g, ' ')
     .replace(/ +\n/g, '\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
 
-  const esTemaVialOClima = /ruta\s*3|ram[óo]n santos|vuelco|choque|tr[áa]nsito|temporal|alerta meteorol|nieve|escarcha/i.test(limpio);
+  const esTemaVialOClima = /ruta * 3|ram[óo]n santos|vuelco|choque|tr[áa]nsito|temporal|alerta meteorol|nieve|escarcha/i.test(limpio);
   if (!esTemaVialOClima) {
-    limpio = limpio.replace(/Compart[íi] este parte con tus vecinos o etiquet[áa] a quien circule hoy por la zona\s*👇?/gi, 'Compartí esta información o dejá tu opinión en los comentarios 👇');
+    limpio = limpio.replace(/Compart[íi] este parte con tus vecinos o etiquet[áa] a quien circule hoy por la zona * 👇?/gi, 'Compartí esta información o dejá tu opinión en los comentarios 👇');
   }
 
   let bloques = limpio.split('\n\n').map(b => b.trim()).filter(Boolean);
@@ -968,6 +1210,31 @@ async function llamarGroqChat(messages) {
   }
 }
 
+async function llamarClaudeEditorial(systemPrompt, userMessage, fallbackMessages) {
+  verificarReinicioEstadisticasDia();
+  if (anthropicCliente) {
+    try {
+      const resp = await anthropicCliente.messages.create({
+        model: 'claude-sonnet-4-20250514',
+        max_tokens: 2200,
+        temperature: 0.25,
+        system: systemPrompt,
+        messages: [{ role: 'user', content: userMessage }]
+      });
+      estadisticasDia.groqLlamadas++;
+      const txt = resp.content
+        .filter(b => b.type === 'text')
+        .map(b => b.text)
+        .join('\n')
+        .trim();
+      return parsearJsonSeguro(txt);
+    } catch (errClaude) {
+      console.error('Aviso Claude, usando respaldo Groq:', errClaude.message);
+    }
+  }
+  return await llamarGroqChat(fallbackMessages);
+}
+
 function obtenerDimensionesBuffer(buffer) {
   try {
     if (!buffer || buffer.length < 30) return null;
@@ -1008,7 +1275,6 @@ function obtenerDimensionesBuffer(buffer) {
   return null;
 }
 
-// AUDITOR VISUAL CON GEMINI 2.5 FLASH + LLAMA 4 SCOUT + SALVAVIDAS DE CARAS + DETECTOR DE LOGOS AJENOS
 async function auditarFotoConVisionIA(dataUrl, titulo, bajada, categoria = '', tituloDescriptivoFoto = '') {
   verificarReinicioEstadisticasDia();
   const ahora = new Date();
@@ -1028,11 +1294,11 @@ BAJADA: "${bajada}"
 DESCRIPCIÓN DE ORIGEN DE LA FOTO: "${tituloDescriptivoFoto}"
 
 REGLAS DE RECHAZO ESTRICTO ("aprobada": false):
-1. ACTUALIDAD Y VIGENCIA (${anioActual}): Rechazar inmediatamente si la foto muestra a exfuncionarios, expresidentes, figuras ya fallecidas (como el Papa Francisco cuando la noticia habla del Papa actual en ${anioActual}), exentrenadores o eventos de años pasados cuando la noticia habla de un hecho actual en presente.
+1. ACTUALIDAD Y VIGENCIA (${anioActual}): Rechazar inmediatamente si la foto muestra a exfuncionarios, expresidentes, figuras ya fallecidas, exentrenadores o eventos de años pasados cuando la noticia habla de un hecho actual en presente.
 2. RECHAZAR si está pixelada, si tiene zócalos de TV gigantes o si muestra a una persona/tema ajeno a la noticia.
 3. RECHAZAR si es un videojuego, meme, caricatura o tiene caras deformadas por IA.
 4. SALVAVIDAS DE CARAS ("foco_vertical"): En la mitad inferior de la placa va el texto. Indicá "12%" si las caras están arriba, "22%" si están en el tercio superior o "35%" si están al medio, para que el titular jamás tape una cara.
-5. DETECTOR DE LOGO AJENO ("logo_esquina"): Si la foto es buena pero tiene un logo chiquito de otro diario en una esquina, aprobala e indicá en "logo_esquina": "arriba_izquierda", "arriba_derecha", "abajo_izquierda", "abajo_derecha" o "ninguno" para que nuestra guillotina lo recorte con zoom.
+5. DETECTOR DE LOGO AJENO ("logo_esquina"): Si la foto es buena pero tiene un logo chiquito de otro diario en una esquina, aprobala e indicá en "logo_esquina": "arriba_izquierda", "arriba_derecha", "abajo_izquierda", "abajo_derecha" o "ninguno".
 
 Devolvé SOLO este JSON:
 {
@@ -1043,7 +1309,35 @@ Devolvé SOLO este JSON:
   "busqueda_corregida": "Nombre propio actual exacto del protagonista + lugar + ${anioActual}"
 }`;
 
-
+  if (anthropicCliente && dataUrl.startsWith('data:image/')) {
+    try {
+      const matchMime = dataUrl.match(/^data:(image\/(?:jpeg|png|webp|gif));base64,([\s\S]+)$/);
+      if (matchMime && matchMime[2].length < 6500000) {
+        const respClaudeVis = await anthropicCliente.messages.create({
+          model: 'claude-sonnet-4-20250514',
+          max_tokens: 450,
+          temperature: 0.1,
+          messages: [{
+            role: 'user',
+            content: [
+              { type: 'image', source: { type: 'base64', media_type: matchMime[1], data: matchMime[2] } },
+              { type: 'text', text: promptVision }
+            ]
+          }]
+        });
+        estadisticasDia.groqLlamadas++;
+        const rawText = respClaudeVis.content
+          .filter(b => b.type === 'text')
+          .map(b => b.text)
+          .join('\n')
+          .trim();
+        const parsedVis = parsearJsonSeguro(rawText);
+        if (parsedVis && typeof parsedVis.aprobada !== 'undefined') return parsedVis;
+      }
+    } catch (e) {
+      console.error('Aviso Claude Vision, usando respaldo Groq Vision:', e.message);
+    }
+  }
 
   const claves = obtenerListaClavesGroq();
   const apiKey = claves[(indiceClaveGroq++) % claves.length];
@@ -1080,7 +1374,7 @@ Devolvé SOLO este JSON:
     if (tituloDescriptivoFoto && !tituloDescriptivoFoto.startsWith('http')) {
       return await llamarGroqChat([{
         role: 'user',
-        content: `Sos el Auditor Fotográfico de un diario en el año ${anioActual}. Evaluá si una foto titulada "${tituloDescriptivoFoto}" es actual y coherente para la noticia "${categoria}: ${titulo} - ${bajada}". Rechazá si muestra figuras fallecidas, exfuncionarios de años pasados, otro evento ajeno o paisaje sin relación. Devolvé JSON: {"aprobada": true o false, "foco_vertical": "18%", "logo_esquina": "ninguno", "busqueda_corregida": "consulta mejorada con nombre propio actual ${anioActual}"}`
+        content: `Sos el Auditor Fotográfico de un diario en el año ${anioActual}. Evaluá si una foto titulada "${tituloDescriptivoFoto}" es actual y coherente para la noticia "${categoria}: ${titulo} - ${bajada}". Devolvé JSON: {"aprobada": true o false, "foco_vertical": "18%", "logo_esquina": "ninguno", "busqueda_corregida": "consulta mejorada con nombre propio actual ${anioActual}"}`
       }]);
     }
     return { aprobada: true, foco_vertical: '18%', logo_esquina: 'ninguno' };
@@ -1631,10 +1925,10 @@ async function descargarYValidarImagen(url, timeoutMs = 5500, tituloDescriptivo 
     const contentType = (resp.headers.get('content-type') || 'image/jpeg').split(';')[0].trim();
     if (!contentType.startsWith('image/') || contentType.includes('svg')) return null;
     const buffer = Buffer.from(await resp.arrayBuffer());
-    if (buffer.length < 22000 || buffer.length > 10 * 1024 * 1024) return null;
+    if (buffer.length < 32000 || buffer.length > 10 * 1024 * 1024) return null;
 
     const dims = obtenerDimensionesBuffer(buffer);
-    if (dims && (dims.width < 580 || dims.height < 330)) {
+    if (dims && (dims.width < 760 || dims.height < 440)) {
       return null;
     }
 
@@ -1660,7 +1954,6 @@ async function descargarYValidarImagen(url, timeoutMs = 5500, tituloDescriptivo 
   }
 }
 
-// BÚSQUEDA FOTOGRÁFICA CON CACHÉ DE 24H EN DISCO + SERPER + WIKIPEDIA API + BING ASYNC
 async function obtenerCandidatasFotoWeb(consulta, urlsExcluidas = []) {
   if (!consulta || consulta.trim().length < 3) return [];
   verificarReinicioEstadisticasDia();
@@ -1826,10 +2119,6 @@ async function auditarYResolverImagen({
   return { urlFinal: urlIa, urlOriginal: urlIa, focoVertical: '20%', logoEsquina: 'ninguno', fuenteAuto: 'EL REGISTRO SUR', esFotoRealVerificada: false };
 }
 
-// ============================================================================
-// CEREBRO EDITORIAL v13.0: COHERENCIA, SEXOS/GÉNEROS, CERO SUBTEMA CLAVE
-// ============================================================================
-
 async function procesarNoticiaConIA(textoCrudo, contextoWeb = '', esEdicion = false) {
   const textoRecortado = String(textoCrudo || '').slice(0, 2400);
   const contextoRecortado = String(contextoWeb || '').slice(0, 950);
@@ -1850,22 +2139,22 @@ REGLA CRÍTICA 1 — CASTELLANO PURO, CONCORDANCIA DE SEXO Y PROHIBIDO FRASES IN
 - PROHIBIDO mezclar conjunciones en portugués o italiano: en español SIEMPRE se usa "y" (jamás escribas "la conductora e la actriz" ni "del futbolista e su acompañante"; usá SIEMPRE "y").
 - Verificá el sexo/género de cada persona mencionada ("el conductor Ángel de Brito", "la actriz China Suárez", "la conductora Wanda Nara", "el futbolista Mauro Icardi", "el concejal / la concejala", "el juez / la jueza").
 - PROHIBIDO reemplazar nombres propios por frases genéricas incoherentes como "el futbolista y su acompañante". Poné siempre el rol y nombre real explicando con sentido común quién hizo o dijo qué cosa.
-- PROHIBIDO terminar un titular con una cita suelta de 1 o 2 palabras sin contexto (como "'TE DEJARÉ'"). Toda cita en el título debe tener sentido propio y aclarar a quién va dirigida.
+- PROHIBIDO terminar un titular con una cita suelta de 1 o 2 palabras sin contexto. Toda cita en el título debe tener sentido propio y aclarar a quién va dirigida.
 
 REGLA CRÍTICA 2 — PROHIBIDO CITAR OTROS MEDIOS ("CERO COPIONES") Y SIGLAS DE SANTA CRUZ:
-- JAMÁS menciones en el título, bajada, copy ni hashtags el nombre del diario o programa de donde salió la noticia (prohibido nombrar a OPI Santa Cruz, TiempoSur, La Opinión Austral, InfoCaleta, Voces y Apuntes, Perfil, Infobae, Clarín, Desayuno Americano, etc.).
-- Siglas oficiales: IDUV es SIEMPRE "Instituto de Desarrollo Urbano y Vivienda" (jamás "Oficina"), SPSE es "Servicios Públicos Sociedad del Estado", CSS es "Caja de Servicios Sociales".
-- Si la noticia trata sobre farándula o espectáculos, la "categoria" DEBE ser exactamente "ESPECTÁCULOS / TV" (jamás "URGENTE / NACIONAL").
+- JAMÁS menciones en el título, bajada, copy ni hashtags el nombre del diario o programa de donde salió la noticia.
+- Siglas oficiales: IDUV es SIEMPRE "Instituto de Desarrollo Urbano y Vivienda", SPSE es "Servicios Públicos Sociedad del Estado", CSS es "Caja de Servicios Sociales".
+- Si la noticia trata sobre farándula o espectáculos, la "categoria" DEBE ser exactamente "ESPECTÁCULOS / TV".
 
-REGLA CRÍTICA 3 — CAZADOR DE CLICKBAIT + TRIPLE BORRADOR ("borrador_descartado" -> "titulo" vs "bajada"):
-- Si la fuente titula con misterio, extraé la respuesta real del cuerpo y ponela directo en el título.
+REGLA CRÍTICA 3 — CAZADOR DE CLICKBAIT + TRIPLE BORRADOR:
 - En "titulo" (5 a 8 palabras en MAYÚSCULAS SIN EMOJIS): Titular directo con verbo activo o declaración textual clara.
+- PROHIBIDO escribir titulares telegráficos sin preposiciones ni artículos (como "INVESTIGACIÓN PAMI Y MUERTE"); redactá siempre castellano natural y fluido (ej: "INVESTIGAN A PAMI POR LA MUERTE DEL FUNCIONARIO").
 - En "destacar": Frase completa con sentido propio de 2 a 4 palabras consecutivas exactas dentro de "titulo" (SIN incluir comillas).
 - En "bajada" (20 a 30 palabras, sin emojis): PROHIBIDO repetir las mismas cifras o palabras del título. Sumá datos nuevos con redacción natural y coherente.
 
 REGLA CRÍTICA 4 — DESCRIPCIÓN EXTENSA ("copy") SIN RÓTULOS "SUBTEMA CLAVE:":
-Redactá una NOTA PERIODÍSTICA FLUIDA (entre 1.300 y 2.000 caracteres) en texto plano separada únicamente por doble salto de línea (\\n\\n):
-- PROHIBIDO escribir etiquetas internas como "Subtema clave:", "Subtítulo:", "Párrafo 1:", "Copete:", "Desarrollo:" o "Cierre:". Los párrafos van limpios como en un diario profesional.
+Redactá una NOTA PERIODÍSTICA FLUIDA (entre 1.300 y 2.000 caracteres) en texto plano separada únicamente por doble salto de línea (\n\n):
+- PROHIBIDO escribir etiquetas internas como "Subtema clave:", "Subtítulo:", "Párrafo 1:", "Copete:", "Desarrollo:" o "Cierre:".
 - Párrafo 1: ENCABEZADO EN MAYÚSCULAS + 2 emojis coherentes de la lista permitida.
 - Párrafos 2 a 5: Desarrollo periodístico fluido con todos los hechos confirmados, cifras, nombres reales con su rol y contexto.
 - Firma: "Toda la cobertura en @elregistrosur."
@@ -1908,7 +2197,12 @@ Devolvé ÚNICAMENTE este objeto JSON plano (sin arrays adentro):
       })}\n\nCambio pedido: "${textoRecortado}". Devolvé JSON verificado con "descartar": false.`
     : `Noticia recibida (${fechaHoy}):\n"${textoRecortado}"\n${contextoRecortado}\nRedactá el JSON en español perfecto (usando 'y', jamás 'e'), con nombres reales, sin nombrar otros medios y sin rótulos 'Subtema clave:'.`;
 
-const parsed = await motorERS.llamarClaudeConRespaldoGroq(systemPrompt, userMessage, 2400);
+  const msgsGroq = [
+    { role: 'system', content: systemPrompt },
+    { role: 'user', content: userMessage }
+  ];
+
+  const parsed = await llamarClaudeEditorial(systemPrompt, userMessage, msgsGroq);
 
   const esFarandulaDetectada = esTemaFarandula(`${textoRecortado} ${parsed.titulo} ${parsed.bajada}`);
   parsed.categoria = normalizarCategoriaPeriodistica(parsed.categoria, `${textoRecortado} ${contextoRecortado}`, esFarandulaDetectada);
@@ -1922,16 +2216,14 @@ const parsed = await motorERS.llamarClaudeConRespaldoGroq(systemPrompt, userMess
 
   return parsed;
 }
-// Generador de datos para los nuevos modos visuales (.cronologia, .versus, .servicios)
+
 async function generarDatosModoEspecialConIA(modo, estado) {
   try {
     const base = `TITULAR: ${estado.titulo}\nBAJADA: ${estado.bajada}\nNOTA: ${String(estado.copy || '').slice(0, 1100)}`;
     if (modo === 'cronologia') {
-      const r = await llamarGroqChat([{
-        role: 'user',
-        content: `A partir de esta noticia:\n${base}\nExtraé los 3 hitos o momentos clave en orden cronológico para graficar una línea de tiempo en la placa. Devolvé SOLO este JSON plano:
-{"h1_etiqueta": "PASO 1 / INICIO", "h1_texto": "Oración breve de 10 a 14 palabras.", "h2_etiqueta": "PASO 2 / HECHO CENTRAL", "h2_texto": "Oración breve de 10 a 14 palabras.", "h3_etiqueta": "PASO 3 / DEFINICIÓN", "h3_texto": "Oración breve de 10 a 14 palabras."}`
-      }]);
+      const promptCrono = `A partir de esta noticia:\n${base}\nExtraé los 3 hitos o momentos clave en orden cronológico para graficar una línea de tiempo en la placa. Devolvé SOLO este JSON plano:
+{"h1_etiqueta": "PASO 1 / INICIO", "h1_texto": "Oración breve de 10 a 14 palabras.", "h2_etiqueta": "PASO 2 / HECHO CENTRAL", "h2_texto": "Oración breve de 10 a 14 palabras.", "h3_etiqueta": "PASO 3 / DEFINICIÓN", "h3_texto": "Oración breve de 10 a 14 palabras."}`;
+      const r = await llamarClaudeEditorial('Sos el Editor Jefe de EL REGISTRO SUR. Devolvé solo JSON válido.', promptCrono, [{ role: 'user', content: promptCrono }]);
       return {
         hitos: [
           { etiqueta: limpiarEmojis(r.h1_etiqueta || 'ANTECEDENTE'), texto: limpiarEmojis(r.h1_texto || estado.bajada) },
@@ -1942,11 +2234,9 @@ async function generarDatosModoEspecialConIA(modo, estado) {
     }
 
     if (modo === 'versus') {
-      const r = await llamarGroqChat([{
-        role: 'user',
-        content: `A partir de esta noticia:\n${base}\nArmá un cuadro comparativo de 2 columnas (Antes vs. Ahora, o Postura A vs. Postura B). Devolvé SOLO este JSON plano:
-{"t_izquierda": "ANTES / POSTURA A", "d_izquierda": "Explicación clara de 14 a 20 palabras con cifras o argumentos.", "t_derecha": "AHORA / POSTURA B", "d_derecha": "Explicación clara de 14 a 20 palabras con qué cambia o qué responde."}`
-      }]);
+      const promptVersus = `A partir de esta noticia:\n${base}\nArmá un cuadro comparativo de 2 columnas (Antes vs. Ahora, o Postura A vs. Postura B). Devolvé SOLO este JSON plano:
+{"t_izquierda": "ANTES / POSTURA A", "d_izquierda": "Explicación clara de 14 a 20 palabras con cifras o argumentos.", "t_derecha": "AHORA / POSTURA B", "d_derecha": "Explicación clara de 14 a 20 palabras con qué cambia o qué responde."}`;
+      const r = await llamarClaudeEditorial('Sos el Editor Jefe de EL REGISTRO SUR. Devolvé solo JSON válido.', promptVersus, [{ role: 'user', content: promptVersus }]);
       return {
         antes: { titulo: limpiarEmojis(r.t_izquierda || 'SITUACIÓN PREVIA').toUpperCase(), detalle: limpiarEmojis(r.d_izquierda || estado.bajada) },
         ahora: { titulo: limpiarEmojis(r.t_derecha || 'NUEVO ESCENARIO').toUpperCase(), detalle: limpiarEmojis(r.d_derecha || estado.bajada) }
@@ -1954,11 +2244,9 @@ async function generarDatosModoEspecialConIA(modo, estado) {
     }
 
     if (modo === 'servicios') {
-      const r = await llamarGroqChat([{
-        role: 'user',
-        content: `A partir de esta noticia:\n${base}\nArmá una grilla utilitaria de 3 puntos clave (barrios afectados, horarios, requisitos, montos o estado de ruta) para que el vecino guarde la imagen. Devolvé SOLO este JSON plano:
-{"k1": "ZONAS / ALCANCE", "v1": "Detalle concreto de 8 a 14 palabras.", "k2": "OPERATIVO / PLAZOS", "v2": "Detalle concreto de 8 a 14 palabras.", "k3": "DATO PARA EL VECINO", "v3": "Detalle concreto de 8 a 14 palabras."}`
-      }]);
+      const promptServ = `A partir de esta noticia:\n${base}\nArmá una grilla utilitaria de 3 puntos clave (barrios afectados, horarios, requisitos, montos o estado de ruta) para que el vecino guarde la imagen. Devolvé SOLO este JSON plano:
+{"k1": "ZONAS / ALCANCE", "v1": "Detalle concreto de 8 a 14 palabras.", "k2": "OPERATIVO / PLAZOS", "v2": "Detalle concreto de 8 a 14 palabras.", "k3": "DATO PARA EL VECINO", "v3": "Detalle concreto de 8 a 14 palabras."}`;
+      const r = await llamarClaudeEditorial('Sos el Editor Jefe de EL REGISTRO SUR. Devolvé solo JSON válido.', promptServ, [{ role: 'user', content: promptServ }]);
       return {
         items: [
           { etiqueta: limpiarEmojis(r.k1 || 'ALCANCE').toUpperCase(), valor: limpiarEmojis(r.v1 || estado.bajada) },
@@ -1973,18 +2261,40 @@ async function generarDatosModoEspecialConIA(modo, estado) {
 
 async function generarSlidesCarruselConIA(tituloBase, bajadaBase, copyBase) {
   try {
-    const promptCarrusel = `Sos el Editor Jefe de 'EL REGISTRO SUR'. A partir de esta noticia ("${tituloBase}" - "${bajadaBase}" - ${String(copyBase || '').slice(0, 1200)}), armá una historia visual de 3 placas para un carrusel de Instagram estilo Infobae / Filo.news:
+    const promptCarrusel = `Sos el Editor Jefe de 'EL REGISTRO SUR'. A partir de esta noticia ("${tituloBase}" - "${bajadaBase}" - ${String(copyBase || '').slice(0, 1200)}), armá una historia visual de 3 placas para un carrusel de Instagram:
 - Placa 1 (PORTADA GANCHO): El titular principal más fuerte y su bajada inicial sin repetir palabras.
-- Placa 2 (LAS CLAVES / DETALLES): Un título enfocado en los detalles operativos (barrios, montos, empresas, quiénes hablaron con su cargo) y un párrafo explicativo claro de 24 a 32 palabras.
+- Placa 2 (LAS CLAVES / 3 PUNTOS): Un título de claves y exactamente 3 ejes concretos (barrios, montos, medidas, cargos) con título corto y explicación breve cada uno.
 - Placa 3 (QUÉ CAMBIA / DEFINICIÓN): Un título sobre cómo sigue el tema o el impacto directo en la calle/vecinos, y un párrafo final contundente de 22 a 30 palabras.
 
 Devolvé ÚNICAMENTE este JSON plano:
 {
   "t1": "TITULAR PORTADA (5 a 8 palabras)", "d1": "FRASE DESTACADA 1", "b1": "Subtítulo de portada de 20 a 28 palabras.",
-  "t2": "TITULAR DE CLAVES Y DETALLES (5 a 8 palabras)", "d2": "FRASE DESTACADA 2", "b2": "Desarrollo claro de 24 a 32 palabras con los datos concretos, cargos y lugares.",
+  "t2": "LAS CLAVES DEL TEMA (4 a 7 palabras)", "d2": "LAS CLAVES", "b2": "Resumen operativo de 20 a 28 palabras.",
+  "c1_titulo": "PRIMER EJE CORTO", "c1_texto": "Explicación concreta de 10 a 16 palabras.",
+  "c2_titulo": "SEGUNDO EJE CORTO", "c2_texto": "Explicación concreta de 10 a 16 palabras.",
+  "c3_titulo": "TERCER EJE CORTO", "c3_texto": "Explicación concreta de 10 a 16 palabras.",
   "t3": "TITULAR DE IMPACTO Y CIERRE (5 a 8 palabras)", "d3": "FRASE DESTACADA 3", "b3": "Conclusión periodística de 22 a 30 palabras sobre qué cambia o cómo sigue."
 }`;
-    const res = await llamarGroqChat([{ role: 'user', content: promptCarrusel }]);
+    const res = await llamarClaudeEditorial('Sos el Editor Jefe de EL REGISTRO SUR. Redactá en castellano natural y fluido. Devolvé solo JSON válido.', promptCarrusel, [{ role: 'user', content: promptCarrusel }]);
+    const itemsClaves = [
+      res.c1_texto ? { num: '01', titulo: limpiarEmojis(res.c1_titulo || 'EL HECHO').toUpperCase(), texto: limpiarEmojis(res.c1_texto) } : null,
+      res.c2_texto ? { num: '02', titulo: limpiarEmojis(res.c2_titulo || 'EL DETALLE').toUpperCase(), texto: limpiarEmojis(res.c2_texto) } : null,
+      res.c3_texto ? { num: '03', titulo: limpiarEmojis(res.c3_titulo || 'EL ALCANCE').toUpperCase(), texto: limpiarEmojis(res.c3_texto) } : null
+    ].filter(Boolean);
+    return [
+      { ...asegurarDestacadoEnTitulo(res.t1 || tituloBase, res.d1 || ultimoEstado.destacar), bajada: limpiarBajadaPeriodistica(res.b1 || bajadaBase), itemsClaves: [] },
+      { ...asegurarDestacadoEnTitulo(res.t2 || 'LAS CLAVES Y LOS DETALLES DEL TEMA', res.d2 || 'LAS CLAVES'), bajada: limpiarBajadaPeriodistica(res.b2 || bajadaBase), itemsClaves },
+      { ...asegurarDestacadoEnTitulo(res.t3 || 'QUÉ CAMBIA Y CÓMO SIGUE EL TEMA', res.d3 || 'QUÉ CAMBIA'), bajada: limpiarBajadaPeriodistica(res.b3 || bajadaBase), itemsClaves: [] }
+    ];
+  } catch (e) {
+    return [
+      { titulo: ultimoEstado.titulo, destacar: ultimoEstado.destacar, bajada: ultimoEstado.bajada, itemsClaves: [] },
+      { titulo: 'LAS CLAVES Y DETALLES DE LA MEDIDA', destacar: 'LAS CLAVES', bajada: ultimoEstado.bajada, itemsClaves: [] },
+      { titulo: 'EL IMPACTO DIRECTO EN LA REGIÓN', destacar: 'IMPACTO DIRECTO', bajada: ultimoEstado.bajada, itemsClaves: [] }
+    ];
+  }
+}`;
+    const res = await llamarClaudeEditorial('Sos el Editor Jefe de EL REGISTRO SUR. Redactá en castellano natural y fluido. Devolvé solo JSON válido.', promptCarrusel, [{ role: 'user', content: promptCarrusel }]);
     return [
       { ...asegurarDestacadoEnTitulo(res.t1 || tituloBase, res.d1 || ultimoEstado.destacar), bajada: limpiarBajadaPeriodistica(res.b1 || bajadaBase) },
       { ...asegurarDestacadoEnTitulo(res.t2 || 'LAS CLAVES Y LOS DETALLES DEL TEMA', res.d2 || 'LAS CLAVES'), bajada: limpiarBajadaPeriodistica(res.b2 || bajadaBase) },
@@ -1998,10 +2308,6 @@ Devolvé ÚNICAMENTE este JSON plano:
     ];
   }
 }
-
-// ============================================================================
-// MOTOR GRÁFICO 2K RETINA (SINGLETON + HDR NOCTURNO + ANTI-WATERMARK + 9 MODOS)
-// ============================================================================
 
 async function estamparMarcaDeAguaFoto(fotoUrl, textoCredito = 'EXCLUSIVO') {
   const validada = await descargarYValidarImagen(fotoUrl, 7000);
@@ -2051,6 +2357,7 @@ async function renderizarFlyer({
   versusAntes = null,
   versusAhora = null,
   itemsServicios = [],
+  itemsClaves = [],
   fuenteCredito = '',
   pinGeografico = '',
   fotoFinalUrl,
@@ -2079,7 +2386,7 @@ async function renderizarFlyer({
   }
 
   const creditoPropio = limpiarCreditoFuentePropio(fuenteCredito);
-  const alto = esHistoria ? 1920 : 1080;
+  const alto = esHistoria ? 1920 : 1350;
   const browser = await obtenerBrowserSingleton();
   const page = await browser.newPage();
 
@@ -2090,493 +2397,45 @@ async function renderizarFlyer({
     const { titulo: titLimpio, destacar: desLimpio } = asegurarDestacadoEnTitulo(titulo || 'COBERTURA DE EL REGISTRO SUR', destacar);
     const bajLimpia = limpiarBajadaPeriodistica(bajada || 'Toda la información verificada de Caleta Olivia, Santa Cruz y el país.');
 
-    let htmlModificado = templateHtml
-      .replace('FALLO DE LA CORTE: REHABILITAN LA VENTA DE TIERRAS A EXTRANJEROS TRAS EL DNU DE MILEI', () => escaparHtml(titLimpio))
-      .replace('VENTA DE TIERRAS A EXTRANJEROS', () => escaparHtml(desLimpio))
-      .replace('El máximo tribunal revocó la sentencia que frenaba el artículo 154 del DNU 70/23 al determinar que los excombatientes de Malvinas carecen de legitimación para demandar.', () => escaparHtml(bajLimpia))
-      .replace('POLÍTICA', () => escaparHtml(catLimpia));
+    const modoFinal = esUrgente && modoVisual === 'estandar' ? 'urgente' : modoVisual;
 
-    if (fotoSegura) {
-      htmlModificado = htmlModificado.replace(/https:\/\/images\.unsplash\.com\/[^"'\s)]+/g, () => fotoSegura);
-    }
+    await page.setContent(templateHtml, { waitUntil: 'networkidle0', timeout: 15000 });
 
-    await page.setContent(htmlModificado, { waitUntil: 'networkidle0', timeout: 15000 });
-
-    await page.evaluate(async ({
-      url, urlSecundaria, focoY, logoEsquina, expandir, modoUrgente, modoHistoria, modoVisual,
-      categoria, titulo, destacar, bajada, datoClave, autorCita,
-      etiquetaDuelo1, etiquetaDuelo2, hitosCronologia, versusAntes, versusAhora, itemsServicios,
-      fuenteCredito, pinGeografico, numeroSlide
-    }) => {
-      document.body.style.webkitFontSmoothing = 'antialiased';
-      document.body.style.textRendering = 'optimizeLegibility';
-
-      const canvas = document.querySelector('#canvas');
-      if (!canvas) return;
-
-      const esc = (s) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-
-      const altoCanvas = modoHistoria ? 1920 : 1080;
-      if (modoHistoria) {
-        canvas.style.height = '1920px';
-        document.body.style.height = '1920px';
+    await page.evaluate(async (payload) => {
+      document.body.classList.add('modo-bot');
+      if (typeof window.renderizarDesdeBot === 'function') {
+        await window.renderizarDesdeBot(payload);
       }
-
-      const accentColor = modoUrgente ? '#ff3b3b' : '#00c9ff';
-
-      async function recortarBordesBlancosONegros(srcData) {
-        if (!srcData) return srcData;
-        return await new Promise((resolve) => {
-          const im = new Image();
-          im.onload = () => {
-            try {
-              const w = im.naturalWidth;
-              const h = im.naturalHeight;
-              if (w < 100 || h < 100) return resolve(srcData);
-
-              const c = document.createElement('canvas');
-              c.width = w;
-              c.height = h;
-              const ctx = c.getContext('2d');
-              ctx.drawImage(im, 0, 0);
-              const px = ctx.getImageData(0, 0, w, h).data;
-
-              const esFilaBorde = (y) => {
-                let blancos = 0, negros = 0, muestras = 0;
-                for (let x = 10; x < w - 10; x += 8) {
-                  const idx = (y * w + x) * 4;
-                  const r = px[idx], g = px[idx + 1], b = px[idx + 2];
-                  muestras++;
-                  if (r > 240 && g > 240 && b > 240) blancos++;
-                  if (r < 14 && g < 14 && b < 14) negros++;
-                }
-                return (blancos / muestras > 0.9) || (negros / muestras > 0.92);
-              };
-
-              const esColBorde = (x) => {
-                let blancos = 0, negros = 0, muestras = 0;
-                for (let y = 10; y < h - 10; y += 8) {
-                  const idx = (y * w + x) * 4;
-                  const r = px[idx], g = px[idx + 1], b = px[idx + 2];
-                  muestras++;
-                  if (r > 240 && g > 240 && b > 240) blancos++;
-                  if (r < 14 && g < 14 && b < 14) negros++;
-                }
-                return (blancos / muestras > 0.9) || (negros / muestras > 0.92);
-              };
-
-              let top = 0, bottom = h - 1, left = 0, right = w - 1;
-              while (top < h * 0.35 && esFilaBorde(top)) top += 2;
-              while (bottom > h * 0.65 && esFilaBorde(bottom)) bottom -= 2;
-              while (left < w * 0.35 && esColBorde(left)) left += 2;
-              while (right > w * 0.65 && esColBorde(right)) right -= 2;
-
-              if (top > 6 || left > 6 || (h - 1 - bottom) > 6 || (w - 1 - right) > 6) {
-                const nw = Math.max(200, right - left);
-                const nh = Math.max(200, bottom - top);
-                const out = document.createElement('canvas');
-                out.width = nw;
-                out.height = nh;
-                out.getContext('2d').drawImage(c, left, top, nw, nh, 0, 0, nw, nh);
-                return resolve(out.toDataURL('image/jpeg', 0.94));
-              }
-              resolve(srcData);
-            } catch (e) {
-              resolve(srcData);
-            }
-          };
-          im.onerror = () => resolve(srcData);
-          im.src = srcData;
-        });
-      }
-
-      const urlLimpia = await recortarBordesBlancosONegros(url);
-
-      function blindarTipografiaProlija(el, esSubtitulo = false) {
-        if (!el) return;
-        el.style.textWrap = esSubtitulo ? 'pretty' : 'balance';
-
-        const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, null);
-        const nodosTexto = [];
-        let n;
-        while ((n = walker.nextNode())) {
-          if (n.nodeValue && n.nodeValue.trim().length > 0) nodosTexto.push(n);
-        }
-        if (nodosTexto.length > 0) {
-          const ultimoNodo = nodosTexto[nodosTexto.length - 1];
-          ultimoNodo.nodeValue = ultimoNodo.nodeValue.replace(/\s+(\S{1,4})\s+(\S+)\s*$/, '\u00A0$1\u00A0$2');
-          ultimoNodo.nodeValue = ultimoNodo.nodeValue.replace(/\s+(\S+)\s*$/, '\u00A0$1');
-        }
-
-        if (esSubtitulo) {
-          el.style.maxWidth = '880px';
-          el.style.lineHeight = '1.36';
-        }
-
-        for (let intento = 0; intento < 8; intento++) {
-          const range = document.createRange();
-          range.selectNodeContents(el);
-          const rects = Array.from(range.getClientRects()).filter(r => r.width > 4 && r.height > 4);
-          if (rects.length < 2) break;
-
-          const lineas = [];
-          rects.forEach(r => {
-            const existente = lineas.find(l => Math.abs(l.top - r.top) < 8);
-            if (existente) {
-              existente.right = Math.max(existente.right, r.right);
-              existente.left = Math.min(existente.left, r.left);
-            } else {
-              lineas.push({ top: r.top, left: r.left, right: r.right });
-            }
-          });
-
-          if (lineas.length < 2) break;
-          const anchoPrimera = lineas[0].right - lineas[0].left;
-          const anchoUltima = lineas[lineas.length - 1].right - lineas[lineas.length - 1].left;
-
-          if (esSubtitulo && lineas.length === 2 && anchoPrimera > 740) {
-            const wActual = el.getBoundingClientRect().width;
-            el.style.maxWidth = `${Math.max(620, wActual - 65)}px`;
-            continue;
-          }
-
-          if (anchoUltima >= anchoPrimera * 0.48 || lineas.length >= 4) break;
-          const wActual = el.getBoundingClientRect().width;
-          el.style.maxWidth = `${Math.max(520, wActual - 40)}px`;
-        }
-      }
-
-      let fotoPrincipal = null;
-      const imgs = canvas.querySelectorAll('img');
-      for (const img of imgs) {
-        img.style.imageRendering = '-webkit-optimize-contrast';
-        const rect = img.getBoundingClientRect();
-        if (img.src.includes('unsplash') || img.id.includes('bg') || img.className.includes('bg') || rect.width > 300 || img.width > 300) {
-          if (urlLimpia) {
-            img.src = urlLimpia;
-            try { await img.decode(); } catch (e) {}
-          }
-          fotoPrincipal = img;
-          if (expandir && urlLimpia) {
-            const parent = img.parentElement;
-            if (parent) {
-              parent.style.position = 'relative';
-              parent.style.overflow = 'hidden';
-              const bgBlurImg = document.createElement('img');
-              bgBlurImg.src = urlLimpia;
-              bgBlurImg.style.cssText = 'position:absolute;inset:-40px;width:calc(100% + 80px);height:calc(100% + 80px);object-fit:cover;filter:blur(28px) brightness(0.42) saturate(1.15);z-index:0;';
-              parent.insertBefore(bgBlurImg, img);
-            }
-            img.style.position = 'relative';
-            img.style.zIndex = '1';
-            img.style.objectFit = 'contain';
-            img.style.width = '100%';
-            img.style.height = '100%';
-          } else {
-            img.style.objectFit = 'cover';
-            img.style.objectPosition = `center ${focoY || '18%'}`;
-            img.style.width = '100%';
-            img.style.height = '100%';
-
-            if (logoEsquina && logoEsquina !== 'ninguno') {
-              const mapaOrigin = {
-                arriba_izquierda: 'bottom right',
-                arriba_derecha: 'bottom left',
-                abajo_izquierda: 'top right',
-                abajo_derecha: 'top left'
-              };
-              img.style.transformOrigin = mapaOrigin[logoEsquina] || 'center center';
-              img.style.transform = 'scale(1.12)';
-            } else {
-              img.style.transform = 'scale(1.02)';
-            }
-          }
-        }
-      }
-
-      if (urlLimpia) {
-        canvas.querySelectorAll('*').forEach(el => {
-          const bg = window.getComputedStyle(el).backgroundImage;
-          if (bg && bg !== 'none' && (bg.includes('unsplash') || bg.includes('http') || bg.includes('data:image'))) {
-            el.style.backgroundImage = `url("${urlLimpia}")`;
-            el.style.backgroundSize = 'cover';
-            el.style.backgroundPosition = `center ${focoY || '18%'}`;
-          }
-        });
-      }
-
-      let esFotoClara = false;
-      let esFotoOscura = false;
-      if (fotoPrincipal && fotoPrincipal.complete && fotoPrincipal.naturalWidth > 0) {
-        try {
-          const c = document.createElement('canvas');
-          c.width = 40; c.height = 40;
-          const ctx = c.getContext('2d');
-          ctx.drawImage(fotoPrincipal, 0, 0, 40, 40);
-          const dataAll = ctx.getImageData(0, 0, 40, 40).data;
-          let sumaTotal = 0;
-          for (let i = 0; i < dataAll.length; i += 4) sumaTotal += 0.299 * dataAll[i] + 0.587 * dataAll[i + 1] + 0.114 * dataAll[i + 2];
-          const lumPromedio = sumaTotal / (dataAll.length / 4);
-          if (lumPromedio < 54) esFotoOscura = true;
-
-          const dataInf = ctx.getImageData(0, 20, 40, 20).data;
-          let sumaInf = 0;
-          for (let i = 0; i < dataInf.length; i += 4) sumaInf += 0.299 * dataInf[i] + 0.587 * dataInf[i + 1] + 0.114 * dataInf[i + 2];
-          esFotoClara = (sumaInf / (dataInf.length / 4)) > 125;
-        } catch (e) {}
-      }
-
-      if (fotoPrincipal && !expandir) {
-        fotoPrincipal.style.filter = esFotoOscura
-          ? 'brightness(1.26) contrast(1.12) saturate(1.12)'
-          : 'contrast(1.04) saturate(1.05)';
-      }
-
-      // MODO DUELO 2 FOTOS CON ETIQUETAS FLOTANTES TIPO TV
-      if (modoVisual === 'duelo' && urlLimpia && urlSecundaria) {
-        const urlSecLimpia = await recortarBordesBlancosONegros(urlSecundaria);
-        const splitWrap = document.createElement('div');
-        splitWrap.style.cssText = 'position:absolute;top:0;left:0;width:1080px;height:680px;z-index:1;display:flex;overflow:hidden;';
-        splitWrap.innerHTML = `
-          <div style="flex:1;height:100%;overflow:hidden;position:relative;border-right:4px solid ${accentColor};">
-            <img src="${urlLimpia}" style="width:100%;height:100%;object-fit:cover;object-position:center 18%;" />
-            <div style="position:absolute;top:92px;left:28px;z-index:15;background:rgba(8,27,38,0.88);backdrop-filter:blur(8px);border-left:4px solid ${accentColor};color:#ffffff;font-family:sans-serif;font-size:15px;font-weight:900;letter-spacing:1.2px;padding:7px 14px;border-radius:5px;text-transform:uppercase;box-shadow:0 8px 20px rgba(0,0,0,0.5);">${esc(etiquetaDuelo1)}</div>
-          </div>
-          <div style="flex:1;height:100%;overflow:hidden;position:relative;">
-            <img src="${urlSecLimpia}" style="width:100%;height:100%;object-fit:cover;object-position:center 18%;" />
-            <div style="position:absolute;top:92px;right:28px;z-index:15;background:rgba(8,27,38,0.88);backdrop-filter:blur(8px);border-right:4px solid ${accentColor};color:#ffffff;font-family:sans-serif;font-size:15px;font-weight:900;letter-spacing:1.2px;padding:7px 14px;border-radius:5px;text-transform:uppercase;box-shadow:0 8px 20px rgba(0,0,0,0.5);">${esc(etiquetaDuelo2)}</div>
-          </div>
-          <div style="position:absolute;inset:0;background:linear-gradient(to top, #081b26 2%, rgba(8,27,38,0.6) 28%, transparent 65%);"></div>
-        `;
-        canvas.insertBefore(splitWrap, canvas.firstChild);
-        if (fotoPrincipal) fotoPrincipal.style.opacity = '0';
-      }
-
-      if (modoVisual === 'lupa' && (urlSecundaria || urlLimpia)) {
-        const imgPip = urlSecundaria ? await recortarBordesBlancosONegros(urlSecundaria) : urlLimpia;
-        const pipCard = document.createElement('div');
-        pipCard.style.cssText = `position:absolute;top:84px;right:42px;width:270px;height:270px;border-radius:24px;overflow:hidden;z-index:25;border:4px solid ${accentColor};box-shadow:0 20px 45px rgba(0,0,0,0.75);background:#081b26;`;
-        pipCard.innerHTML = `<img src="${imgPip}" style="width:100%;height:100%;object-fit:cover;object-position:center 18%;transform:scale(1.08);" />`;
-        canvas.appendChild(pipCard);
-      }
-
-      if (esFotoClara && (modoVisual === 'estandar' || modoVisual === 'carrusel_portada')) {
-        const refuerzo = document.createElement('div');
-        refuerzo.style.cssText = 'position:absolute;inset:0;pointer-events:none;z-index:2;background:linear-gradient(to top, rgba(4,10,20,0.97) 0%, rgba(4,10,20,0.84) 46%, rgba(4,10,20,0.12) 100%);';
-        canvas.appendChild(refuerzo);
-      }
-
-      // Pastilla Superior Derecha Propia (Pin Geográfico + EL REGISTRO SUR, cero mención a otros diarios)
-      if (pinGeografico || fuenteCredito) {
-        const badgeFuente = document.createElement('div');
-        badgeFuente.textContent = pinGeografico
-          ? `📍 ${pinGeografico.toUpperCase()} • EL REGISTRO SUR`
-          : `${fuenteCredito.toUpperCase()}`;
-        badgeFuente.style.cssText = 'position:absolute;top:34px;right:38px;z-index:30;background:rgba(6,14,26,0.78);backdrop-filter:blur(8px);color:rgba(255,255,255,0.90);font-family:sans-serif;font-size:14px;font-weight:800;letter-spacing:1.2px;padding:7px 14px;border-radius:6px;border:1px solid rgba(255,255,255,0.18);';
-        canvas.appendChild(badgeFuente);
-      }
-
-      if (numeroSlide) {
-        const badgeSlide = document.createElement('div');
-        badgeSlide.textContent = numeroSlide;
-        badgeSlide.style.cssText = `position:absolute;top:34px;left:38px;z-index:30;background:${accentColor};color:#081b26;font-family:sans-serif;font-size:17px;font-weight:900;letter-spacing:1px;padding:7px 18px;border-radius:999px;box-shadow:0 8px 20px rgba(0,0,0,0.45);`;
-        canvas.appendChild(badgeSlide);
-      }
-
-      if (modoVisual === 'carrusel_portada') {
-        const badgeDesliza = document.createElement('div');
-        badgeDesliza.innerHTML = 'DESLIZÁ &rarr;';
-        badgeDesliza.style.cssText = `position:absolute;bottom:118px;right:48px;z-index:30;background:rgba(8,27,38,0.88);color:${accentColor};border:1.5px solid ${accentColor};font-family:sans-serif;font-size:15px;font-weight:900;letter-spacing:1.5px;padding:8px 18px;border-radius:999px;box-shadow:0 8px 24px rgba(0,0,0,0.6);`;
-        canvas.appendChild(badgeDesliza);
-      }
-
-      const modulosEspeciales = ['cita', 'dato', 'carrusel_claves', 'carrusel_cierre', 'cronologia', 'versus', 'servicios'];
-      if (modulosEspeciales.includes(modoVisual)) {
-        canvas.querySelectorAll('h1, h2, h3, p, .titulo, .bajada, [class*="title"], [class*="sub"], [class*="cat"], [class*="tag"], [class*="pill"]').forEach(el => {
-          const r = el.getBoundingClientRect();
-          if (r.top < 915 && r.height < 600) {
-            el.style.opacity = '0';
-            el.style.pointerEvents = 'none';
-          }
-        });
-
-        const titEsc = esc(titulo);
-        const desEsc = esc(destacar);
-        const tituloFormateado = desEsc && titEsc.includes(desEsc)
-          ? titEsc.replace(desEsc, `<span style="color:${accentColor}">${desEsc}</span>`)
-          : titEsc;
-
-        const panel = document.createElement('div');
-        panel.style.cssText = 'position:absolute;top:0;left:0;right:0;bottom:132px;z-index:18;display:flex;flex-direction:column;justify-content:flex-end;padding:84px 62px 24px 62px;box-sizing:border-box;font-family:sans-serif;';
-
-        if (modoVisual === 'carrusel_claves') {
-          if (fotoPrincipal) {
-            fotoPrincipal.style.height = '450px';
-            fotoPrincipal.style.filter = 'brightness(0.84) contrast(1.06)';
-          }
-          panel.style.background = 'linear-gradient(to bottom, rgba(8,27,38,0.10) 0%, rgba(8,27,38,0.88) 34%, #081b26 48%)';
-          panel.innerHTML = `
-            <div style="background:rgba(10,23,44,0.92);backdrop-filter:blur(16px);border:1px solid rgba(255,255,255,0.12);border-left:7px solid ${accentColor};border-radius:20px;padding:42px 44px;box-shadow:0 24px 50px rgba(0,0,0,0.65);display:flex;flex-direction:column;gap:22px;">
-              <div style="display:flex;align-items:center;justify-content:space-between;">
-                <span style="background:#ffffff;color:#081b26;font-weight:900;font-size:16px;letter-spacing:1.5px;padding:6px 16px;border-radius:4px;text-transform:uppercase;">${esc(categoria)}</span>
-                <span style="color:${accentColor};font-weight:800;font-size:16px;letter-spacing:1.5px;">LAS CLAVES DEL TEMA &rarr;</span>
-              </div>
-              <div class="texto-equilibrado" style="color:#ffffff;font-size:44px;font-weight:900;line-height:1.12;letter-spacing:-0.5px;text-transform:uppercase;">${tituloFormateado}</div>
-              <div class="texto-equilibrado sub-bajada" style="color:rgba(255,255,255,0.92);font-size:26px;line-height:1.42;font-weight:400;">${esc(bajada)}</div>
-            </div>`;
-        } else if (modoVisual === 'carrusel_cierre') {
-          if (fotoPrincipal) fotoPrincipal.style.filter = 'blur(14px) brightness(0.32) saturate(1.2)';
-          panel.style.justifyContent = 'center';
-          panel.style.background = 'radial-gradient(circle at center, rgba(12,28,54,0.55) 0%, rgba(8,27,38,0.96) 85%)';
-          panel.innerHTML = `
-            <div style="background:linear-gradient(165deg, rgba(12,27,50,0.95) 0%, rgba(6,15,28,0.98) 100%);border:1.5px solid rgba(56,189,248,0.35);border-top:7px solid ${accentColor};border-radius:22px;padding:48px 48px;box-shadow:0 28px 60px rgba(0,0,0,0.75);display:flex;flex-direction:column;gap:24px;">
-              <div><span style="display:inline-block;background:${accentColor};color:#081b26;font-weight:900;font-size:16px;letter-spacing:1.6px;padding:7px 18px;border-radius:5px;text-transform:uppercase;">QUÉ CAMBIA / DEFINICIONES</span></div>
-              <div class="texto-equilibrado" style="color:#ffffff;font-size:46px;font-weight:900;line-height:1.12;letter-spacing:-0.5px;text-transform:uppercase;">${tituloFormateado}</div>
-              <div class="texto-equilibrado sub-bajada" style="color:rgba(255,255,255,0.90);font-size:26px;line-height:1.42;font-weight:400;border-left:4px solid ${accentColor};padding-left:22px;">${esc(bajada)}</div>
-              <div style="margin-top:6px;padding-top:18px;border-top:1px solid rgba(255,255,255,0.12);display:flex;justify-content:space-between;align-items:center;">
-                <span style="color:rgba(255,255,255,0.70);font-size:16px;font-weight:700;letter-spacing:1px;">NOTA COMPLETA EN LA DESCRIPCIÓN</span>
-                <span style="color:${accentColor};font-size:17px;font-weight:900;letter-spacing:1px;">@ELREGISTROSUR</span>
-              </div>
-            </div>`;
-        } else if (modoVisual === 'cita') {
-          if (fotoPrincipal) fotoPrincipal.style.filter = 'blur(10px) brightness(0.35)';
-          panel.style.justifyContent = 'center';
-          panel.style.background = 'linear-gradient(180deg, rgba(8,27,38,0.45) 0%, rgba(8,27,38,0.96) 85%)';
-          panel.innerHTML = `
-            <div style="background:rgba(9,21,40,0.92);border:1px solid rgba(255,255,255,0.14);border-radius:22px;padding:42px 44px;box-shadow:0 25px 55px rgba(0,0,0,0.75);display:flex;flex-direction:column;gap:24px;">
-              <div style="display:flex;align-items:center;gap:24px;">
-                ${urlLimpia ? `<img src="${urlLimpia}" style="width:128px;height:128px;border-radius:50%;object-fit:cover;object-position:center 18%;border:4px solid ${accentColor};box-shadow:0 10px 25px rgba(0,0,0,0.5);" />` : ''}
-                <div style="display:flex;flex-direction:column;gap:8px;">
-                  <span style="align-self:flex-start;background:#ffffff;color:#081b26;font-weight:900;font-size:15px;letter-spacing:1.4px;padding:5px 14px;border-radius:4px;text-transform:uppercase;">${esc(categoria)}</span>
-                  <div style="color:${accentColor};font-size:21px;font-weight:900;letter-spacing:0.8px;text-transform:uppercase;">${esc(autorCita)}</div>
-                </div>
-              </div>
-              <div class="texto-equilibrado" style="color:#ffffff;font-size:44px;font-weight:900;line-height:1.14;letter-spacing:-0.5px;">“${tituloFormateado}”</div>
-              <div class="texto-equilibrado sub-bajada" style="color:rgba(255,255,255,0.88);font-size:24px;line-height:1.38;font-weight:400;border-left:4px solid ${accentColor};padding-left:20px;">${esc(bajada)}</div>
-            </div>`;
-        } else if (modoVisual === 'dato') {
-          if (fotoPrincipal) fotoPrincipal.style.filter = 'blur(10px) brightness(0.34)';
-          panel.style.justifyContent = 'center';
-          panel.style.background = 'linear-gradient(180deg, rgba(8,27,38,0.45) 0%, rgba(8,27,38,0.96) 85%)';
-          panel.innerHTML = `
-            <div style="background:rgba(9,21,40,0.92);border:1px solid rgba(255,255,255,0.14);border-left:7px solid ${accentColor};border-radius:22px;padding:44px 46px;box-shadow:0 25px 55px rgba(0,0,0,0.75);display:flex;flex-direction:column;gap:20px;">
-              <div><span style="background:#ffffff;color:#081b26;font-weight:900;font-size:15px;letter-spacing:1.5px;padding:6px 16px;border-radius:4px;text-transform:uppercase;">${esc(categoria)}</span></div>
-              <div style="color:${accentColor};font-size:92px;font-weight:900;line-height:0.98;letter-spacing:-2px;text-shadow:0 10px 30px rgba(0,0,0,0.55);">${esc(datoClave)}</div>
-              <div class="texto-equilibrado" style="color:#ffffff;font-size:42px;font-weight:900;line-height:1.14;text-transform:uppercase;">${tituloFormateado}</div>
-              <div class="texto-equilibrado sub-bajada" style="color:rgba(255,255,255,0.88);font-size:24px;line-height:1.38;">${esc(bajada)}</div>
-            </div>`;
-        } else if (modoVisual === 'cronologia') {
-          if (fotoPrincipal) fotoPrincipal.style.filter = 'blur(12px) brightness(0.30)';
-          panel.style.justifyContent = 'center';
-          panel.style.background = 'linear-gradient(180deg, rgba(8,27,38,0.45) 0%, rgba(8,27,38,0.96) 85%)';
-          const listaHitos = (hitosCronologia && hitosCronologia.length === 3) ? hitosCronologia : [
-            { etiqueta: 'PASO 1', texto: bajada },
-            { etiqueta: 'PASO 2', texto: bajada },
-            { etiqueta: 'PASO 3', texto: bajada }
-          ];
-          panel.innerHTML = `
-            <div style="background:rgba(9,21,40,0.93);border:1px solid rgba(255,255,255,0.14);border-radius:22px;padding:38px 42px;box-shadow:0 25px 55px rgba(0,0,0,0.75);display:flex;flex-direction:column;gap:22px;">
-              <div style="display:flex;justify-content:space-between;align-items:center;">
-                <span style="background:#ffffff;color:#081b26;font-weight:900;font-size:15px;letter-spacing:1.4px;padding:5px 15px;border-radius:4px;text-transform:uppercase;">${esc(categoria)}</span>
-                <span style="color:${accentColor};font-weight:900;font-size:15px;letter-spacing:1.5px;">CRONOLOGÍA DE LOS HECHOS</span>
-              </div>
-              <div class="texto-equilibrado" style="color:#ffffff;font-size:36px;font-weight:900;line-height:1.12;text-transform:uppercase;">${tituloFormateado}</div>
-              <div style="display:flex;flex-direction:column;gap:16px;border-left:4px solid ${accentColor};padding-left:24px;margin-left:8px;">
-                ${listaHitos.map((h, i) => `
-                  <div style="position:relative;">
-                    <div style="color:${accentColor};font-size:15px;font-weight:900;letter-spacing:1.2px;text-transform:uppercase;">0${i + 1} • ${esc(h.etiqueta)}</div>
-                    <div style="color:rgba(255,255,255,0.92);font-size:21px;line-height:1.32;margin-top:3px;">${esc(h.texto)}</div>
-                  </div>
-                `).join('')}
-              </div>
-            </div>`;
-        } else if (modoVisual === 'versus') {
-          if (fotoPrincipal) fotoPrincipal.style.filter = 'blur(12px) brightness(0.30)';
-          panel.style.justifyContent = 'center';
-          panel.style.background = 'linear-gradient(180deg, rgba(8,27,38,0.45) 0%, rgba(8,27,38,0.96) 85%)';
-          const colA = versusAntes || { titulo: 'ESCENARIO A', detalle: bajada };
-          const colB = versusAhora || { titulo: 'ESCENARIO B', detalle: bajada };
-          panel.innerHTML = `
-            <div style="background:rgba(9,21,40,0.93);border:1px solid rgba(255,255,255,0.14);border-radius:22px;padding:38px 42px;box-shadow:0 25px 55px rgba(0,0,0,0.75);display:flex;flex-direction:column;gap:22px;">
-              <div><span style="background:#ffffff;color:#081b26;font-weight:900;font-size:15px;letter-spacing:1.4px;padding:5px 15px;border-radius:4px;text-transform:uppercase;">${esc(categoria)}</span></div>
-              <div class="texto-equilibrado" style="color:#ffffff;font-size:38px;font-weight:900;line-height:1.12;text-transform:uppercase;">${tituloFormateado}</div>
-              <div style="display:grid;grid-template-columns:1fr 1fr;gap:20px;">
-                <div style="background:rgba(255,255,255,0.05);border-top:5px solid rgba(255,255,255,0.45);border-radius:14px;padding:22px;">
-                  <div style="color:rgba(255,255,255,0.75);font-size:16px;font-weight:900;letter-spacing:1.2px;margin-bottom:10px;">${esc(colA.titulo)}</div>
-                  <div style="color:#ffffff;font-size:21px;line-height:1.36;">${esc(colA.detalle)}</div>
-                </div>
-                <div style="background:rgba(56,189,248,0.09);border-top:5px solid ${accentColor};border-radius:14px;padding:22px;">
-                  <div style="color:${accentColor};font-size:16px;font-weight:900;letter-spacing:1.2px;margin-bottom:10px;">${esc(colB.titulo)}</div>
-                  <div style="color:#ffffff;font-size:21px;line-height:1.36;">${esc(colB.detalle)}</div>
-                </div>
-              </div>
-            </div>`;
-        } else if (modoVisual === 'servicios') {
-          if (fotoPrincipal) fotoPrincipal.style.filter = 'blur(12px) brightness(0.30)';
-          panel.style.justifyContent = 'center';
-          panel.style.background = 'linear-gradient(180deg, rgba(8,27,38,0.45) 0%, rgba(8,27,38,0.96) 85%)';
-          const grilla = (itemsServicios && itemsServicios.length >= 2) ? itemsServicios : [
-            { etiqueta: 'INFORMACIÓN OFICIAL', valor: bajada }
-          ];
-          panel.innerHTML = `
-            <div style="background:rgba(9,21,40,0.94);border:1.5px solid rgba(56,189,248,0.35);border-radius:22px;padding:38px 42px;box-shadow:0 25px 55px rgba(0,0,0,0.75);display:flex;flex-direction:column;gap:20px;">
-              <div style="display:flex;justify-content:space-between;align-items:center;">
-                <span style="background:${accentColor};color:#081b26;font-weight:900;font-size:15px;letter-spacing:1.5px;padding:6px 16px;border-radius:4px;text-transform:uppercase;">${esc(categoria)}</span>
-                <span style="color:rgba(255,255,255,0.80);font-weight:800;font-size:14px;letter-spacing:1.2px;">GUARDÁ ESTA INFO 📍</span>
-              </div>
-              <div class="texto-equilibrado" style="color:#ffffff;font-size:36px;font-weight:900;line-height:1.12;text-transform:uppercase;">${tituloFormateado}</div>
-              <div style="display:flex;flex-direction:column;gap:14px;">
-                ${grilla.map(it => `
-                  <div style="background:rgba(255,255,255,0.06);border-left:5px solid ${accentColor};border-radius:10px;padding:15px 20px;">
-                    <div style="color:${accentColor};font-size:14px;font-weight:900;letter-spacing:1.3px;text-transform:uppercase;">${esc(it.etiqueta)}</div>
-                    <div style="color:#ffffff;font-size:21px;font-weight:600;line-height:1.32;margin-top:4px;">${esc(it.valor)}</div>
-                  </div>
-                `).join('')}
-              </div>
-            </div>`;
-        }
-
-        canvas.appendChild(panel);
-        panel.querySelectorAll('.texto-equilibrado').forEach(el => blindarTipografiaProlija(el, el.classList.contains('sub-bajada')));
-        return;
-      }
-
-      if (modoUrgente) {
-        canvas.querySelectorAll('*').forEach(el => {
-          const style = window.getComputedStyle(el);
-          if (style.color === 'rgb(56, 189, 248)' || style.color === 'rgb(0, 174, 239)') el.style.color = '#ff3b3b';
-          if (style.backgroundColor === 'rgb(56, 189, 248)' || style.backgroundColor === 'rgb(0, 174, 239)') el.style.backgroundColor = '#ff3b3b';
-        });
-      }
-
-      const titulares = canvas.querySelectorAll('h1, h2, h3, .titulo, [class*="title"]');
-      titulares.forEach(el => {
-        if (el.innerText && el.innerText.trim().length > 4) blindarTipografiaProlija(el, false);
-      });
-
-      const subtitulos = canvas.querySelectorAll('p, .bajada, [class*="sub"], [class*="desc"]');
-      subtitulos.forEach(el => {
-        if (el.innerText && el.innerText.trim().length > 20) blindarTipografiaProlija(el, true);
-      });
-
-      titulares.forEach(el => {
-        let fontSize = parseFloat(window.getComputedStyle(el).fontSize);
-        const limiteInferior = altoCanvas - 140;
-        while (el.getBoundingClientRect().bottom > limiteInferior && fontSize > 26) {
-          fontSize -= 2;
-          el.style.fontSize = `${fontSize}px`;
-          el.style.lineHeight = '1.12';
-        }
-      });
+      try { await document.fonts.ready; } catch (e) {}
     }, {
-      url: fotoSegura, urlSecundaria: fotoSecSegura, focoY: focoVertical, logoEsquina,
-      expandir: expandirSinCloudinary, modoUrgente: esUrgente, modoHistoria: esHistoria,
-      modoVisual, categoria: catLimpia, titulo: titLimpio, destacar: desLimpio, bajada: bajLimpia,
-      datoClave, autorCita, etiquetaDuelo1, etiquetaDuelo2, hitosCronologia, versusAntes, versusAhora, itemsServicios,
-      fuenteCredito: creditoPropio, pinGeografico, numeroSlide
+      modo: modoFinal,
+      esUrgente: Boolean(esUrgente),
+      esHistoria: Boolean(esHistoria),
+      categoria: catLimpia,
+      pagina: numeroSlide || '',
+      titulo: titLimpio,
+      destacar: desLimpio,
+      bajada: bajLimpia,
+      fillMode: expandirSinCloudinary ? 'smart' : 'cover',
+      focoVertical: focoVertical || '18%',
+      logoEsquina: logoEsquina || 'ninguno',
+      fotoUrl: fotoSegura || '',
+      sinFoto: !fotoSegura,
+      fotoSecundariaUrl: fotoSecSegura || '',
+      etiqueta_duelo_1: etiquetaDuelo1 || 'PROTAGONISTA 1',
+      etiqueta_duelo_2: etiquetaDuelo2 || 'PROTAGONISTA 2',
+      dato_clave: datoClave || '',
+      autor_cita: autorCita || '',
+      hitosCronologia: hitosCronologia || [],
+      versusAntes: versusAntes || null,
+      versusAhora: versusAhora || null,
+      itemsServicios: itemsServicios || [],
+      items_claves: itemsClaves || [],
+      fuenteCredito: creditoPropio,
+      pinGeografico: pinGeografico || ''
     });
 
-    await new Promise(r => setTimeout(r, 260));
+    await new Promise(r => setTimeout(r, 220));
     const canvasElement = await page.$('#canvas');
     return await canvasElement.screenshot({ type: 'png' });
   } finally {
@@ -2614,6 +2473,11 @@ async function enviarFotoConBotonesTelegram(imageBuffer, prefijo, copyCompleto, 
 async function dispararPublicacionHaciaMake(item) {
   verificarReinicioEstadisticasDia();
   estadisticasDia.publicadasHoy++;
+  registrarContenidoPublicado({
+    url: item.foto_original_url || '',
+    titulo: item.titulo || '',
+    tipo: 'publicacion_aprobada'
+  });
   const webhookUrl = configSistema.makeWebhookUrl || (process.env.MAKE_WEBHOOK_URL || '').trim();
   if (!webhookUrl) return false;
   try {
@@ -2640,7 +2504,9 @@ async function dispararPublicacionHaciaMake(item) {
 }
 
 async function armarNoticiaDesdeCandidata(elegida, exigirFotoReal = false, forzarUrgente = false) {
-  if (await motorERS.verificarContenidoYaSubido({ url: elegida.link || '', titulo: elegida.titulo || '' })) return null;
+  const yaSubido = await verificarContenidoYaSubido({ url: elegida.link || '', titulo: elegida.titulo || '' });
+  if (yaSubido) return null;
+
   registrarTemaEnviado(elegida.titulo);
 
   const [extraido, contextoObj] = await Promise.all([
@@ -2661,7 +2527,6 @@ async function armarNoticiaDesdeCandidata(elegida, exigirFotoReal = false, forza
 
   if (noticiaIA.descartar) return null;
 
-  // Bloqueo estricto de Urgencia para cualquier tema de Farándula / Espectáculos
   const esFarandula = elegida.categoriaOrigen === 'espectaculos' || esTemaFarandula(`${elegida.titulo} ${noticiaIA.titulo} ${noticiaIA.bajada}`);
   const urgenteReal = esFarandula ? false : forzarUrgente;
   const catBase = normalizarCategoriaPeriodistica(noticiaIA.categoria, `${textoCompleto} ${noticiaIA.titulo}`, esFarandula);
@@ -2877,10 +2742,10 @@ Devolvé ÚNICAMENTE este JSON plano:
   "t3": "TITULAR TEMA 2", "d3": "FRASE CON SENTIDO", "b3": "Oración informativa coherente y natural de 20 a 28 palabras explicando el hecho y su impacto directo.",
   "t4": "TITULAR TEMA 3", "d4": "FRASE CON SENTIDO", "b4": "Oración informativa coherente y natural de 20 a 28 palabras explicando el hecho y su impacto directo.",
   "t5": "TITULAR TEMA 4", "d5": "FRASE CON SENTIDO", "b5": "Oración informativa coherente y natural de 20 a 28 palabras explicando el hecho y su impacto directo.",
-  "copy": "RESUMEN DEL DÍA EN EL REGISTRO SUR 📰📍\\n\\nRepaso completo con los hechos más importantes de la jornada en Santa Cruz y el país.\\n\\nToda la cobertura en @elregistrosur.\\n\\n¿Cuál de estos temas te parece más relevante hoy? Te leemos en comentarios 👇\\n\\n#noticias #elregistrosur #caletaolivia #santacruz #resumendeldia #patagonia #actualidad #argentina"
+  "copy": "RESUMEN DEL DÍA EN EL REGISTRO SUR 📰📍\n\nRepaso completo con los hechos más importantes de la jornada en Santa Cruz y el país.\n\nToda la cobertura en @elregistrosur.\n\n¿Cuál de estos temas te parece más relevante hoy? Te leemos en comentarios 👇\n\n#noticias #elregistrosur #caletaolivia #santacruz #resumendeldia #patagonia #actualidad #argentina"
 }`;
 
-  const parsed = await llamarGroqChat([{ role: 'user', content: promptResumen }]);
+  const parsed = await llamarClaudeEditorial('Sos el Editor Jefe de EL REGISTRO SUR. Redactá en castellano natural y fluido. Devolvé solo JSON válido.', promptResumen, [{ role: 'user', content: promptResumen }]);
   const slides = [
     { titulo: parsed.t1 || 'LO QUE PASÓ HOY EN EL SUR', destacar: parsed.d1 || 'LO QUE PASÓ HOY', bajada: parsed.b1 || 'Repaso por los temas más importantes de la jornada.' },
     { titulo: parsed.t2 || 'ACTUALIDAD REGIONAL', destacar: parsed.d2 || 'ACTUALIDAD', bajada: parsed.b2 || '' },
@@ -3029,11 +2894,6 @@ async function ejecutarParteClima() {
   return { imageBuffer, noticiaIA };
 }
 
-// ============================================================================
-// RELOJES AUTOMÁTICOS: COLA ESPACIADA + CENTINELA (15m) + RADAR (1 HORA)
-// ============================================================================
-
-// Revisa cada 5 minutos si hay noticias en la Cola Espaciada (.encolar) listas para salir
 setInterval(async () => {
   try {
     if (colaPublicacion.length === 0) return;
@@ -3053,7 +2913,6 @@ setInterval(async () => {
   } catch (e) {}
 }, 5 * 60 * 1000);
 
-// Centinela silencioso cada 15 minutos con pausa nocturna (01:00 a 07:00 hs) y bloqueo estricto de Farándula
 setInterval(async () => {
   try {
     const ahoraAR = new Date(new Date().toLocaleString('en-US', { timeZone: 'America/Argentina/Rio_Gallegos' }));
@@ -3085,7 +2944,6 @@ setInterval(async () => {
   } catch (e) {}
 }, 15 * 60 * 1000);
 
-// Radar general cada 1 HORA (60 min) con descanso nocturno de 01:00 a 07:00 hs
 setInterval(async () => {
   try {
     const ahoraAR = new Date(new Date().toLocaleString('en-US', { timeZone: 'America/Argentina/Rio_Gallegos' }));
@@ -3162,19 +3020,45 @@ async function responderConPlacaYCopyExtenso(res, payload, prefijoTelegram = '',
   });
 }
 
-// ============================================================================
-// ENDPOINT PRINCIPAL DE COMANDOS Y GENERACIÓN (/generar y /webhook-telegram)
-// ============================================================================
-
 app.post('/webhook-telegram', async (req, res) => {
   try {
     const update = req.body || {};
     const msg = update.message || update.callback_query?.message || {};
     const texto = update.callback_query?.data || msg.text || msg.caption || '';
     const callbackId = update.callback_query?.id || '';
-    if (await motorERS.manejarEventoTelegramReels(texto, callbackId)) {
-  return res.status(200).json({ ok: true });
-}
+
+    if (texto.startsWith('reel_no:') || texto.startsWith('reel_ok:')) {
+      const [accionReel, idReel] = texto.split(':');
+      const dataReel = colaPreaprobacionReels.get(idReel);
+      if (callbackId) {
+        await responderCallbackTelegram(callbackId, accionReel === 'reel_no' ? 'Descartado (0 tokens)' : 'Editando Reel con Claude...');
+      }
+      if (!dataReel) {
+        await enviarMensajeTelegram('⚠️ Ese video ya expiró o fue procesado.');
+        return res.status(200).json({ ok: true });
+      }
+      colaPreaprobacionReels.delete(idReel);
+      if (accionReel === 'reel_no') {
+        await enviarMensajeTelegram(`🗑️ Video descartado sin gastar tokens: ${dataReel.titulo || dataReel.videoUrl}`);
+        return res.status(200).json({ ok: true, descartado: true, tokens_gastados: 0 });
+      }
+      const repetidoAlAprobar = await verificarContenidoYaSubido({
+        url: dataReel.url,
+        videoUrl: dataReel.videoUrl,
+        mediaId: dataReel.mediaId,
+        titulo: dataReel.titulo
+      });
+      if (repetidoAlAprobar) {
+        await enviarMensajeTelegram('⏭️ Ya estaba subido antes. Cancelado sin gastar tokens.');
+        return res.status(200).json({ ok: true, omitido: true, tokens_gastados: 0 });
+      }
+      req.body = {
+        texto_crudo: `REEL (${dataReel.rubro}) - Video: ${dataReel.videoUrl} - Tema: ${dataReel.titulo || 'Clip viral de actualidad'}`,
+        _directo_telegram: true
+      };
+      return manejarPedidoGenerar(req, res);
+    }
+
     const fileId = (msg.photo && msg.photo.length > 0 ? msg.photo[msg.photo.length - 1].file_id : '') || msg.voice?.file_id || msg.audio?.file_id || '';
 
     req.body = { texto_crudo: texto, callback_query_id: callbackId, file_id: fileId, _directo_telegram: true };
@@ -3202,9 +3086,7 @@ async function manejarPedidoGenerar(req, res) {
     }
     ultimoComandoTexto = texto_crudo;
     ultimoComandoTimestamp = ahoraMs;
-    if (await motorERS.manejarEventoTelegramReels(texto_crudo, callback_query_id)) {
-  return res.status(200).json({ ok: true, descartado: true, imagen_base64: '' });
-}
+
     if (callback_query_id) {
       await responderCallbackTelegram(callback_query_id, '⚡ Procesando en El Registro Sur v13.0...');
     }
@@ -3227,7 +3109,6 @@ async function manejarPedidoGenerar(req, res) {
 
     const replyMarkupJson = JSON.stringify(generarTecladoTactil());
 
-    // 1. COMANDO PUBLICAR
     if (comando === 'publicar' || comando === 'comandopublicar') {
       await asegurarBorradorActivo();
       if (!ultimoEstado.imagen_buffer) {
@@ -3235,7 +3116,11 @@ async function manejarPedidoGenerar(req, res) {
       }
       verificarReinicioEstadisticasDia();
       estadisticasDia.publicadasHoy++;
-      motorERS.registrarContenidoPublicado({ url: ultimoEstado.foto_original_url || '', titulo: ultimoEstado.titulo || '', tipo: 'placa' });
+      registrarContenidoPublicado({
+        url: ultimoEstado.foto_original_url || '',
+        titulo: ultimoEstado.titulo || '',
+        tipo: 'placa_o_carrusel'
+      });
       if (_directo_telegram && configSistema.makeWebhookUrl) {
         const okMake = await dispararPublicacionHaciaMake(ultimoEstado);
         await enviarMensajeTelegram(okMake ? `✅ PUBLICADO EN INSTAGRAM Y FACEBOOK:\n"${ultimoEstado.titulo}"` : '⚠️ No se pudo conectar con el Webhook de Make.');
@@ -3257,7 +3142,6 @@ async function manejarPedidoGenerar(req, res) {
       });
     }
 
-    // 2. COMANDO ENCOLAR (+2 HORAS) Y VER COLA
     if (comando === 'encolar' || comando === 'programar') {
       await asegurarBorradorActivo();
       if (!ultimoEstado.imagen_buffer || !ultimoEstado.titulo) {
@@ -3295,15 +3179,15 @@ async function manejarPedidoGenerar(req, res) {
       return res.json({ ok: true, descartado: true, imagen_base64: '' });
     }
 
-    // 3. COMANDO ESTADO Y CONFIGURACIÓN MAKE (.estado / .make)
     if (comando === 'estado' || comando === 'status') {
       verificarReinicioEstadisticasDia();
       const memMb = Math.round(process.memoryUsage().rss / 1024 / 1024);
-      const txtEstado = `📊 TABLERO DE CONTROL (EL REGISTRO SUR v13.0):\n\n` +
+      const txtEstado = `📊 TABLERO DE CONTROL (EL REGISTRO SUR v13.0 + CLAUDE):\n\n` +
+        `• Motor IA: ${anthropicCliente ? 'Claude Activo + Groq Respaldo' : 'Groq Activo (Claude listo para clave)'}\n` +
         `• Borrador activo: ${ultimoEstado.titulo || 'Ninguno'}\n` +
         `• En cola programada (+2h): ${colaPublicacion.length} noticias\n` +
         `• En cola de borradores: ${colaBorradores.length}\n` +
-        `• Llamadas a Groq hoy: ${estadisticasDia.groqLlamadas}\n` +
+        `• Llamadas IA hoy: ${estadisticasDia.groqLlamadas}\n` +
         `• Llamadas a Serper hoy: ${estadisticasDia.serperLlamadas} (Ahorradas por caché 24h: ${estadisticasDia.serperCacheHits})\n` +
         `• Placas 2K generadas hoy: ${estadisticasDia.placasRenderizadas}\n` +
         `• Publicadas hoy: ${estadisticasDia.publicadasHoy}\n` +
@@ -3319,7 +3203,6 @@ async function manejarPedidoGenerar(req, res) {
       return res.json({ ok: true, descartado: true, imagen_base64: '' });
     }
 
-    // 4. COMANDO DESCARTAR
     if (comando === 'descartar') {
       const descartadoTitulo = ultimoEstado.titulo || 'Borrador';
       if (ultimoEstado.ultimo_message_id) await borrarMensajeTelegram(ultimoEstado.ultimo_message_id);
@@ -3335,14 +3218,12 @@ async function manejarPedidoGenerar(req, res) {
       return res.json({ ok: true, descartado: true, imagen_base64: '' });
     }
 
-    // 5. COMANDO AYUDA / COMANDOS
     if (comando === 'comandos' || comando === 'ayuda') {
       const textoAyuda = `🤖 COMANDOS Y EDITOR DE EL REGISTRO SUR (v13.0):\n\n🔎 BÚSQUEDA Y RADAR:\n.top (o .lista) → Top 5 de los 37 portales web (.1 a .5)\n.redes (o .ig / .fb) → Top 5 posteos en Instagram y Facebook (.1 a .5)\n.radar → Arma directo la noticia más importante ahora\n.mercados (o .dolar) → Pizarra en vivo de Dólar Oficial, Blue, MEP y Energía\n.ruta3 / .clima / .resumen → Coberturas especiales\n\n🎨 MODOS VISUALES Y COMPOSICIÓN:\n.carrusel → 3 placas distintas (Portada + Claves + Cierre)\n.duelo → Pantalla dividida con 2 fotos y etiquetas flotantes\n.lupa → Recuadro flotante PIP con segunda foto\n.cronologia → Línea de tiempo de 3 pasos en placa\n.versus → Cuadro comparativo Antes vs. Ahora\n.servicios → Grilla utilitaria guardable para vecinos\n.cita / .dato → Frase textual o cifra gigante de impacto\n.auditar → Cambia la foto buscando una nueva sin repetir\n.expandir → Expande foto horizontal con fondo desenfocado\n.marca [crédito] → Estampa marca de agua en fotos de vecinos\n.historia → Formato vertical 9:16\n\n⚙️ GESTIÓN Y AHORRO:\n.encolar → Programa el boceto para salir en +2 horas\n.cola → Muestra las noticias programadas\n.estado → Muestra consumo de créditos y memoria\n.editar [cambio] → Corrige textos\n.publicar → Sube a Facebook e Instagram`;
       await enviarMensajeTelegram(textoAyuda);
       return res.json({ ok: true, descartado: true, imagen_base64: '' });
     }
 
-    // 6. COMANDO REDES
     if (comando === 'redes' || comando === 'ig' || comando === 'fb') {
       const candidatasRedes = await obtenerCandidatasRedesSociales();
       ultimasTopCandidatas = candidatasRedes.slice(0, 5);
@@ -3360,7 +3241,6 @@ async function manejarPedidoGenerar(req, res) {
       return res.json({ ok: true, descartado: true, imagen_base64: '' });
     }
 
-    // 7. COMANDO TOP / LISTA
     if (comando === 'top' || comando === 'lista') {
       const candidatas = await obtenerTodasLasCandidatasRadar();
       let ordenadas = ordenarCandidatasRelevantes(candidatas, false);
@@ -3381,7 +3261,6 @@ async function manejarPedidoGenerar(req, res) {
       return res.json({ ok: true, descartado: true, imagen_base64: '' });
     }
 
-    // 8. SELECCIÓN NUMÉRICA (.1 a .5)
     if (['1', '2', '3', '4', '5'].includes(comando)) {
       if (ultimasTopCandidatas.length === 0) {
         const candidatas = await obtenerTodasLasCandidatasRadar();
@@ -3395,7 +3274,7 @@ async function manejarPedidoGenerar(req, res) {
       }
       const armada = await armarNoticiaDesdeCandidata(elegida, false, false);
       if (!armada) {
-        await enviarMensajeTelegram('⚠️ La noticia elegida no pasó la verificación de datos.');
+        await enviarMensajeTelegram('⚠️ La noticia elegida ya se había cubierto o no pasó la verificación de datos.');
         return res.json({ ok: true, descartado: true, imagen_base64: '' });
       }
       return responderConPlacaYCopyExtenso(res, {
@@ -3410,7 +3289,6 @@ async function manejarPedidoGenerar(req, res) {
       }, `📋 BOCETO LISTO (⏱️ Publicado: ${armada.antiguedadTexto}) — ¿QUERÉS PUBLICARLO?`, _directo_telegram);
     }
 
-    // 9. COBERTURAS ESPECIALES (.marca, .radar, .ruta3, .resumen, .clima, .mercados)
     if (comando === 'marca') {
       const fotoOrigen = nuevaFotoTelegram || ultimoEstado.foto_original_url;
       if (!fotoOrigen) throw new Error('Enviá una foto junto con .marca para estampar el logo de El Registro Sur.');
@@ -3551,7 +3429,6 @@ async function manejarPedidoGenerar(req, res) {
       }, '📢 PARTE METEOROLÓGICO (⏱️ Actualizado ahora):', _directo_telegram);
     }
 
-    // 10. COMANDOS DE FORMATO Y COMPOSICIÓN VISUAL (con auto-rescate de borrador)
     const comandosDeFormato = [
       'duelo', 'lupa', 'cita', 'dato', 'cronologia', 'versus', 'servicios',
       'carrusel', 'auditar', 'comandoauditar', 'historia', 'comandohistoria',
@@ -3560,7 +3437,7 @@ async function manejarPedidoGenerar(req, res) {
 
     if (comandosDeFormato.includes(comando)) {
       if ((comando === 'urgente' || comando === 'comandourgente') && (argumento || nuevaFotoTelegram)) {
-        // Pasa al bloque 11 para procesarla desde cero si envió noticia nueva urgente
+        // Pasa al procesamiento de noticia nueva
       } else {
         const hayBorrador = await asegurarBorradorActivo();
         if (!hayBorrador) {
@@ -3729,6 +3606,7 @@ async function manejarPedidoGenerar(req, res) {
               titulo: slides[i].titulo,
               destacar: slides[i].destacar,
               bajada: slides[i].bajada,
+              itemsClaves: slides[i].itemsClaves || [],
               fuenteCredito: 'EL REGISTRO SUR',
               pinGeografico: ultimoEstado.pin_geografico,
               fotoFinalUrl: fotosPorSlide[i],
@@ -4015,7 +3893,6 @@ async function manejarPedidoGenerar(req, res) {
       }
     }
 
-    // 11. PROCESAMIENTO DE NOTICIA NUEVA O EDICIÓN DE TEXTO (.editar)
     let textoParaProcesar = comando ? argumento : texto_crudo;
     const esEdicion = comando === 'editar' || comando === 'modificar' || comando === 'comandoeditar';
 
@@ -4029,20 +3906,27 @@ async function manejarPedidoGenerar(req, res) {
     }
 
     const urlDetectada = textoParaProcesar.match(/https?:\/\/[^\s]+/i)?.[0];
-    const esLinkVideo = urlDetectada && /(?:reel|reels|video|watch|shorts|tiktok|vm\.tiktok|fb\.watch)/i.test(urlDetectada);
-if (!esEdicion && esLinkVideo) {
-  if (await motorERS.verificarContenidoYaSubido({ url: urlDetectada, videoUrl: urlDetectada, titulo: textoParaProcesar })) {
-    return res.json({ ok: true, descartado: true, tokens_gastados: 0, imagen_base64: '' });
-  }
-  await motorERS.enviarPreaprobacionLinkReel({ titulo: textoParaProcesar, url: urlDetectada, videoUrl: urlDetectada });
-  return res.json({ ok: true, esperando_preaprobacion_link: true, tokens_gastados: 0, imagen_base64: '' });
-}
-if (!esEdicion && textoParaProcesar && !nuevaFotoTelegram) {
-  const f = motorERS.evaluarFiltroRapidoSinTokens({ titulo: textoParaProcesar, url: urlDetectada || '' });
-  if (!f.pasa || await motorERS.verificarContenidoYaSubido({ url: urlDetectada || '', titulo: textoParaProcesar })) {
-    return res.json({ ok: true, descartado: true, tokens_gastados: 0, imagen_base64: '' });
-  }
-}
+    const esVideoCandidato = urlDetectada && /(?:reel|reels|video|watch|shorts|tiktok|vm\.tiktok|fb\.watch|instagram\.com\/reel)/i.test(urlDetectada);
+
+    if (!esEdicion && esVideoCandidato) {
+      const yaSubidoReel = await verificarContenidoYaSubido({ url: urlDetectada, videoUrl: urlDetectada, titulo: textoParaProcesar });
+      if (yaSubidoReel) {
+        return res.json({ ok: true, descartado: true, tokens_gastados: 0, motivo: 'Video ya subido antes', imagen_base64: '' });
+      }
+      await enviarPreaprobacionLinkReel({ titulo: textoParaProcesar, url: urlDetectada, videoUrl: urlDetectada });
+      return res.json({ ok: true, esperando_preaprobacion_link: true, tokens_gastados: 0, imagen_base64: '' });
+    }
+
+    if (!esEdicion && !urlDetectada && !nuevaFotoTelegram && textoParaProcesar.length > 0) {
+      const filtroPre = evaluarFiltroRapidoSinTokens({ titulo: textoParaProcesar, url: '' });
+      if (!filtroPre.pasa) {
+        return res.json({ ok: true, descartado: true, tokens_gastados: 0, motivo: filtroPre.motivo, imagen_base64: '' });
+      }
+      const yaSubido = await verificarContenidoYaSubido({ titulo: textoParaProcesar });
+      if (yaSubido) {
+        return res.json({ ok: true, descartado: true, tokens_gastados: 0, motivo: 'Tema ya publicado antes', imagen_base64: '' });
+      }
+    }
 
     let fotoDeLink = '';
 
@@ -4219,7 +4103,6 @@ if (!esEdicion && textoParaProcesar && !nuevaFotoTelegram) {
   }
 }
 
-// Rutas públicas para imagen principal, historias y cada lámina del carrusel (/carrusel/1.png a 5.png)
 app.get('/ultima-imagen.png', (req, res) => {
   if (!ultimoEstado.imagen_buffer) return res.status(404).send('Sin imagen en memoria.');
   res.set('Content-Type', 'image/png');
@@ -4257,22 +4140,6 @@ app.get('/ultimo-borrador', (req, res) => {
     imagen_base64: ultimoEstado.imagen_buffer.toString('base64')
   });
 });
-const { crearMotorReelsYClaude } = require('./reels-engine');
-const motorERS = crearMotorReelsYClaude({
-  app,
-  obtenerBrowserSingleton,
-  llamarGroqChat,
-  llamarSerperApi,
-  enviarMensajeTelegram,
-  responderCallbackTelegram,
-  armarNoticiaDesdeCandidata,
-  configSistema,
-  TELEGRAM_TOKEN,
-  EDITOR_CHAT_ID,
-  PUBLIC_BASE_URL,
-  noticiasEnviadasRadar,
-  esTemaRepetido,
-  registrarTemaEnviado
-});
+
 const PORT = process.env.PORT || 3000;
-app.listen(PORT, () => console.log(`El Registro Sur v13.0 Agencia Total listo en puerto ${PORT}`));
+app.listen(PORT, () => console.log(`El Registro Sur v13.0 Agencia Total + Claude listo en puerto ${PORT}`));
