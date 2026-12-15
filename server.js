@@ -2293,7 +2293,7 @@ Devolvé ÚNICAMENTE este JSON plano:
       { titulo: 'EL IMPACTO DIRECTO EN LA REGIÓN', destacar: 'IMPACTO DIRECTO', bajada: ultimoEstado.bajada, itemsClaves: [] }
     ];
   }
-}`;
+};
     const res = await llamarClaudeEditorial('Sos el Editor Jefe de EL REGISTRO SUR. Redactá en castellano natural y fluido. Devolvé solo JSON válido.', promptCarrusel, [{ role: 'user', content: promptCarrusel }]);
     return [
       { ...asegurarDestacadoEnTitulo(res.t1 || tituloBase, res.d1 || ultimoEstado.destacar), bajada: limpiarBajadaPeriodistica(res.b1 || bajadaBase) },
