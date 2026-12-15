@@ -3337,9 +3337,7 @@ async function manejarPedidoGenerar(req, res) {
  const iconosRubro = { regional: '📍', deportes: '⚽', espectaculos: '🎭', tendencias: '🔥', nacional: '🇦🇷', internacional: '🌎' };
  const listadoRedes = ultimasTopCandidatas.map((c, idx) =>
  `${idx + 1}. ${iconosRubro[c.categoriaOrigen] || '📱'} [${c.medio} — ⏱️ ${c.antiguedadTexto})]\n${c.titulo}`
- ).join('
-
-');
+ ).join('\n\n');
 
  await enviarMensajeTelegram(`📱 TOP ${ultimasTopCandidatas.length} FRESCO EN INSTAGRAM Y FACEBOOK:
 
@@ -3378,9 +3376,7 @@ ${listadoRedes}
  const tagConsenso = (c.consensoMedios || 1) >= 3 ? ` 🔥(${c.consensoMedios} medios)` : '';
  const ico = iconosRubro[c.rubro || c.categoriaOrigen] || '📰';
  return `${idx + 1}. ${ico} [${c.medio}${tagConsenso} — ⏱️ ${c.antiguedadTexto})]\n${c.titulo}`;
- }).join('
-
-');
+ }).join('\n\n');
 
  await enviarMensajeTelegram(`${encabezadoTop}
 
@@ -4271,4 +4267,4 @@ app.get('/ultimo-borrador', (req, res) => {
 });
 
 const PORT = process.env.PORT || 3000;
-app.listen(PORT, () => console.log(`El Registro Sur v13.0 Agencia Total + Claude listo en puerto ${PORT}`));
+app.listen(PORT, () => console.log(`El Registro Sur v13.0 Agencia Total + Claude listo en puerto 
