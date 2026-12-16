@@ -1343,13 +1343,15 @@ function buscarAntecedentesPropios(textoNoticia) {
  return `\nANTECEDENTES RECIENTES CUBIERTOS POR EL REGISTRO SUR:\n${relacionados.map(r => `- ${r}`).join('\n')}`;
 }
 
-cargarConfigSistema();
-cargarRegistroBorradoresDesdeDisco();
-restaurarEstadoDesdeSupabaseAlArrancar();
-cargarEstadoDesdeDisco();
-cargarHistorialDesdeDisco();
-cargarCacheImagenes24h();
-cargarColaPublicacionDesdeDisco();
+setImmediate(() => {
+ cargarConfigSistema();
+ cargarRegistroBorradoresDesdeDisco();
+ cargarEstadoDesdeDisco();
+ cargarHistorialDesdeDisco();
+ cargarCacheImagenes24h();
+ cargarColaPublicacionDesdeDisco();
+ restaurarEstadoDesdeSupabaseAlArrancar().catch(() => {});
+});
 
 function limpiarEmojis(texto) {
  if (!texto) return '';
@@ -5342,4 +5344,15 @@ app.get('/api/ultimos-articulos', (req, res) => {
 });
 
 const PORT = process.env.PORT || 3000;
-app.listen(PORT, () => console.log(`El Registro Sur v16.0 Agencia Total + Claude + Mundo Boca listo en puerto ${PORT}`));
+const serverInst = app.listen(PORT, '0.0.0.0', () => {
+ console.log(`El Registro Sur v16.3 Agencia Total + Claude + Mundo Boca listo en puerto ${PORT}`);
+});
+
+for (const sig of ['SIGTERM', 'SIGINT']) {
+ process.on(sig, async () => {
+ console.log(`Recibido ${sig}, cerrando servidor y Chromium...`);
+ try { await cerrarBrowserGlobal(); } catch (e) {}
+ serverInst.close(() => process.exit(0));
+ setTimeout(() => process.exit(0), 2500);
+ });
+}
