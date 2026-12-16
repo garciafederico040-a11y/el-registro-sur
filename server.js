@@ -20,6 +20,7 @@ const RUTA_CACHE_HISTORIAL = '/tmp/historial_radar_ers.json';
 const RUTA_CACHE_IMAGENES = '/tmp/cache_imagenes_ers.json';
 const RUTA_COLA_PUBLICACION = '/tmp/cola_publicacion_ers.json';
 const RUTA_CONFIG_SISTEMA = '/tmp/config_ers.json';
+const RUTA_REGISTRO_BORRADORES = '/tmp/registro_borradores_ers.json';
 
 // Claves integradas y divididas para evitar bloqueos del escáner de GitHub
 const CLAVE_GROQ_RESPALDO = ['gsk', 'C9XrhxVzidzc2quADlxqWGdyb3FYYXpRiM09cKPoYBu0jkb3QE8v'].join('_');
@@ -227,7 +228,11 @@ function esTemaFarandula(texto) {
  return REGEX_FARANDULA.test(String(texto || ''));
 }
 
+const registroBorradoresPorId = new Map();
+const registroBorradoresPorMensaje = new Map();
+
 let ultimoEstado = {
+ draft_id: '',
  foto_url: '',
  foto_original_url: '',
  foto_secundaria_url: '',
@@ -267,7 +272,9 @@ let colaPublicacion = [];
 let cacheImagenes24h = {};
 let configSistema = {
  makeWebhookUrl: (process.env.MAKE_WEBHOOK_URL || '').trim(),
- modoDirectoTelegram: false
+ modoDirectoTelegram: false,
+ intervaloAvisoMinutos: Math.max(15, parseInt(process.env.INTERVALO_AVISO_MINUTOS || '90', 10) || 90),
+ ultimoAvisoAutomaticoMs: 0
 };
 
 let estadisticasDia = {
@@ -485,9 +492,142 @@ function cargarConfigSistema() {
  if (data) {
  if (data.makeWebhookUrl) configSistema.makeWebhookUrl = data.makeWebhookUrl;
  if (typeof data.modoDirectoTelegram === 'boolean') configSistema.modoDirectoTelegram = data.modoDirectoTelegram;
+ if (typeof data.intervaloAvisoMinutos === 'number' && data.intervaloAvisoMinutos >= 15) {
+ configSistema.intervaloAvisoMinutos = data.intervaloAvisoMinutos;
+ }
+ if (typeof data.ultimoAvisoAutomaticoMs === 'number' && data.ultimoAvisoAutomaticoMs > 0) {
+ configSistema.ultimoAvisoAutomaticoMs = data.ultimoAvisoAutomaticoMs;
+ }
  }
  }
  } catch (e) {}
+}
+
+function guardarRegistroBorradoresEnDisco() {
+ try {
+ const entradas = Array.from(registroBorradoresPorId.entries()).slice(0, 15).map(([id, est], idx) => [
+ id,
+ {
+ ...est,
+ imagen_base64_cache: idx < 10 && est.imagen_buffer ? est.imagen_buffer.toString('base64') : (idx < 10 ? est.imagen_base64_cache || '' : ''),
+ imagen_buffer: null,
+ historia_buffer: null,
+ carrusel_buffers: []
+ }
+ ]);
+ const mensajes = Array.from(registroBorradoresPorMensaje.entries()).slice(0, 40);
+ fs.writeFileSync(RUTA_REGISTRO_BORRADORES, JSON.stringify({ entradas, mensajes }), 'utf-8');
+ } catch (e) {}
+}
+
+function cargarRegistroBorradoresDesdeDisco() {
+ try {
+ if (fs.existsSync(RUTA_REGISTRO_BORRADORES)) {
+ const data = JSON.parse(fs.readFileSync(RUTA_REGISTRO_BORRADORES, 'utf-8'));
+ if (Array.isArray(data.entradas)) {
+ for (const [id, raw] of data.entradas) {
+ if (id && raw && raw.titulo) {
+ registroBorradoresPorId.set(id, {
+ ...raw,
+ draft_id: id,
+ fotos_usadas: Array.isArray(raw.fotos_usadas) ? raw.fotos_usadas : [],
+ hitos_cronologia: Array.isArray(raw.hitos_cronologia) ? raw.hitos_cronologia : [],
+ items_servicios: Array.isArray(raw.items_servicios) ? raw.items_servicios : [],
+ imagen_buffer: raw.imagen_base64_cache ? Buffer.from(raw.imagen_base64_cache, 'base64') : null,
+ historia_buffer: null,
+ carrusel_buffers: []
+ });
+ }
+ }
+ }
+ if (Array.isArray(data.mensajes)) {
+ for (const [msgId, dId] of data.mensajes) {
+ if (msgId && dId) registroBorradoresPorMensaje.set(String(msgId), String(dId));
+ }
+ }
+ }
+ } catch (e) {}
+}
+
+function registrarBorradorEnHistorial(estado, messageId = null) {
+ if (!estado || !estado.titulo) return '';
+ if (!estado.draft_id) {
+ estado.draft_id = crypto.randomBytes(3).toString('hex');
+ }
+ const id = estado.draft_id;
+ if (registroBorradoresPorId.has(id)) {
+ registroBorradoresPorId.delete(id);
+ }
+ registroBorradoresPorId.set(id, {
+ ...estado,
+ draft_id: id,
+ fotos_usadas: Array.isArray(estado.fotos_usadas) ? [...estado.fotos_usadas] : [],
+ hitos_cronologia: Array.isArray(estado.hitos_cronologia) ? [...estado.hitos_cronologia] : [],
+ items_servicios: Array.isArray(estado.items_servicios) ? [...estado.items_servicios] : []
+ });
+ while (registroBorradoresPorId.size > 35) {
+ const oldestKey = registroBorradoresPorId.keys().next().value;
+ registroBorradoresPorId.delete(oldestKey);
+ }
+ if (messageId) {
+ registroBorradoresPorMensaje.set(String(messageId), id);
+ while (registroBorradoresPorMensaje.size > 60) {
+ const oldestMsg = registroBorradoresPorMensaje.keys().next().value;
+ registroBorradoresPorMensaje.delete(oldestMsg);
+ }
+ }
+ guardarRegistroBorradoresEnDisco();
+ return id;
+}
+
+async function activarBorradorEspecifico(draftId = '', messageId = null) {
+ let targetId = String(draftId || '').trim().toLowerCase();
+ if (!targetId && messageId) {
+ targetId = registroBorradoresPorMensaje.get(String(messageId)) || '';
+ }
+ if (!targetId) {
+ return { encontrado: true, especificado: false };
+ }
+ const encontrado = registroBorradoresPorId.get(targetId);
+ if (!encontrado) {
+ return { encontrado: false, especificado: true, targetId };
+ }
+ ultimoEstado = {
+ ...ultimoEstado,
+ ...encontrado,
+ draft_id: targetId
+ };
+ if (!ultimoEstado.imagen_buffer && ultimoEstado.titulo) {
+ try {
+ ultimoEstado.imagen_buffer = await renderizarFlyer({
+ categoria: ultimoEstado.categoria,
+ titulo: ultimoEstado.titulo,
+ destacar: ultimoEstado.destacar,
+ bajada: ultimoEstado.bajada,
+ datoClave: ultimoEstado.dato_clave,
+ autorCita: ultimoEstado.autor_cita,
+ etiquetaDuelo1: ultimoEstado.etiqueta_duelo_1,
+ etiquetaDuelo2: ultimoEstado.etiqueta_duelo_2,
+ hitosCronologia: ultimoEstado.hitos_cronologia,
+ versusAntes: ultimoEstado.versus_antes,
+ versusAhora: ultimoEstado.versus_ahora,
+ itemsServicios: ultimoEstado.items_servicios,
+ fuenteCredito: ultimoEstado.fuente_credito || 'EL REGISTRO SUR',
+ pinGeografico: ultimoEstado.pin_geografico,
+ fotoFinalUrl: ultimoEstado.foto_url,
+ fotoSecundariaUrl: ultimoEstado.foto_secundaria_url,
+ focoVertical: ultimoEstado.foco_vertical,
+ logoEsquina: ultimoEstado.logo_esquina,
+ expandirSinCloudinary: ultimoEstado.fill_mode === 'contain',
+ esUrgente: ultimoEstado.urgente,
+ esHistoria: false,
+ modoVisual: ultimoEstado.modo_visual || 'estandar'
+ });
+ registrarBorradorEnHistorial(ultimoEstado);
+ } catch (e) {}
+ }
+ persistirEstadoEnDisco(ultimoEstado);
+ return { encontrado: true, especificado: true, targetId };
 }
 
 function guardarCacheImagenes24h() {
@@ -568,6 +708,8 @@ function cargarHistorialDesdeDisco() {
 function persistirEstadoEnDisco(estado) {
  try {
  if (!estado || !estado.titulo) return;
+ if (!estado.draft_id) estado.draft_id = crypto.randomBytes(3).toString('hex');
+ registrarBorradorEnHistorial(estado, estado.ultimo_message_id || null);
  const copiaLiviana = {
  ...estado,
  imagen_base64_cache: estado.imagen_buffer ? estado.imagen_buffer.toString('base64') : '',
@@ -603,6 +745,9 @@ function guardarEnColaBorradores(nuevoEstado) {
  if (ultimoEstado && ultimoEstado.imagen_buffer && ultimoEstado.titulo) {
  colaBorradores.unshift({ ...ultimoEstado });
  if (colaBorradores.length > 5) colaBorradores.pop();
+ }
+ if (!nuevoEstado.draft_id) {
+ nuevoEstado.draft_id = crypto.randomBytes(3).toString('hex');
  }
  if (!Array.isArray(nuevoEstado.fotos_usadas)) {
  nuevoEstado.fotos_usadas = [nuevoEstado.foto_original_url, nuevoEstado.foto_url].filter(Boolean);
@@ -1013,6 +1158,7 @@ function buscarAntecedentesPropios(textoNoticia) {
 }
 
 cargarConfigSistema();
+cargarRegistroBorradoresDesdeDisco();
 cargarEstadoDesdeDisco();
 cargarHistorialDesdeDisco();
 cargarCacheImagenes24h();
@@ -1521,34 +1667,36 @@ function construirUrlPollinationsHD(prompt) {
  return `https://image.pollinations.ai/prompt/${encodeURIComponent(promptSeguroSinCaras)}?model=flux&width=1280&height=1600&enhance=true&nologo=true&seed=${seed}`;
 }
 
-function generarTecladoTactil() {
+function generarTecladoTactil(draftId = '') {
+ const id = String(draftId || ultimoEstado?.draft_id || '').trim();
+ const tag = (cmd) => id ? `${cmd}:${id}` : cmd;
  return {
  inline_keyboard: [
  [
- { text: '✅ Publicar IG/FB', callback_data: '.publicar' },
- { text: '🕒 Encolar +2h', callback_data: '.encolar' },
- { text: '❌ Descartar', callback_data: '.descartar' }
+ { text: '✅ Publicar IG/FB', callback_data: tag('.publicar') },
+ { text: '🕒 Encolar +2h', callback_data: tag('.encolar') },
+ { text: '❌ Descartar', callback_data: tag('.descartar') }
  ],
  [
- { text: '📑 Carrusel 3x', callback_data: '.carrusel' },
- { text: '⚡ Duelo 2 Fotos', callback_data: '.duelo' },
- { text: '🔍 Lupa PIP', callback_data: '.lupa' }
+ { text: '📑 Carrusel 3x', callback_data: tag('.carrusel') },
+ { text: '⚡ Duelo 2 Fotos', callback_data: tag('.duelo') },
+ { text: '🔍 Lupa PIP', callback_data: tag('.lupa') }
  ],
  [
- { text: '⏳ Cronología', callback_data: '.cronologia' },
- { text: '⚖️ Versus', callback_data: '.versus' },
- { text: '📋 Servicios', callback_data: '.servicios' }
+ { text: '⏳ Cronología', callback_data: tag('.cronologia') },
+ { text: '⚖️ Versus', callback_data: tag('.versus') },
+ { text: '📋 Servicios', callback_data: tag('.servicios') }
  ],
  [
- { text: '💬 Cita', callback_data: '.cita' },
- { text: '📊 Dato', callback_data: '.dato' },
- { text: '🕵️ Cambiar Foto', callback_data: '.auditar' },
- { text: '↔️ Expandir', callback_data: '.expandir' }
+ { text: '💬 Cita', callback_data: tag('.cita') },
+ { text: '📊 Dato', callback_data: tag('.dato') },
+ { text: '🕵️ Cambiar Foto', callback_data: tag('.auditar') },
+ { text: '↔️ Expandir', callback_data: tag('.expandir') }
  ],
  [
- { text: '🚨 Urgente', callback_data: '.urgente' },
- { text: '🔵 Normal', callback_data: '.normal' },
- { text: '📱 Historia 9:16', callback_data: '.historia' },
+ { text: '🚨 Urgente', callback_data: tag('.urgente') },
+ { text: '🔵 Normal', callback_data: tag('.normal') },
+ { text: '📱 Historia 9:16', callback_data: tag('.historia') },
  { text: '💵 Mercados', callback_data: '.mercados' }
  ]
  ]
@@ -1627,21 +1775,54 @@ async function transcribirAudioConGroq(audioUrl) {
 async function obtenerCandidatasRedesSociales(categoriaFiltro = '') {
  try {
  const queries = [
- '(site:instagram.com/p/ OR site:instagram.com/reel/ OR site:facebook.com) ("Caleta Olivia" OR "Claudio Vidal" OR "Río Gallegos" OR "Santa Cruz" OR "elcaletense" OR "infocaleta" OR "vocesyapuntes" OR "laopinionaustral" OR "tiemposur")',
- '(site:instagram.com/p/ OR site:instagram.com/reel/ OR site:facebook.com) ("Boca Juniors" OR "River Plate" OR "Selección Argentina" OR "Colapinto" OR "tycsports" OR "diarioole" OR "espnargentina" OR "sc_espn")',
- '(site:instagram.com/p/ OR site:instagram.com/reel/ OR site:facebook.com) ("Gran Hermano" OR "Wanda Nara" OR "China Suárez" OR "Luzu" OR "Olga" OR "cortanoticias" OR "elcancillercom" OR "filonewsok" OR "elejercitodelam")',
- '(site:instagram.com/p/ OR site:instagram.com/reel/ OR site:facebook.com) ("Luck Ra" OR "Tiago PZK" OR "Lit Killah" OR "La Joaqui" OR "Duki" OR "Bizarrap" OR "María Becerra" OR "billboardar")',
- '(site:tiktok.com/@ OR site:instagram.com/reel/) ("Argentina" OR "Santa Cruz" OR "Caleta Olivia" OR "viral" OR "urgente")',
- '(site:x.com/ OR site:twitter.com/) ("Caleta Olivia" OR "Santa Cruz" OR "Argentina" OR "urgente" OR "tendencia")'
+ // 0. Instagram Local: Caleta Olivia y Santa Cruz
+ '(site:instagram.com/p/ OR site:instagram.com/reel/) ("Caleta Olivia" OR "Claudio Vidal" OR "Río Gallegos" OR "Santa Cruz" OR "elcaletense" OR "infocaleta" OR "vocesyapuntes" OR "laopinionaustral" OR "tiemposur")',
+ // 1. Facebook Local: Portales y comunidad de Caleta Olivia / Zona Norte / Santa Cruz
+ '(site:facebook.com) ("Caleta Olivia" OR "Santa Cruz" OR "Pico Truncado" OR "Las Heras" OR "La Opinión Austral" OR "InfoCaleta" OR "Voces y Apuntes" OR "El Caletense" OR "Ruta 3")',
+ // 2. Instagram Patagonia: Chubut, Comodoro, Neuquén y Río Negro
+ '(site:instagram.com/p/ OR site:instagram.com/reel/) ("Comodoro Rivadavia" OR "Chubut" OR "Patagonia" OR "adnsur" OR "elpatagonico" OR "diariojornada" OR "rionegrocomar" OR "lmneuquen")',
+ // 3. Instagram & Facebook Nacional / Política / Economía
+ '(site:instagram.com/p/ OR site:instagram.com/reel/ OR site:facebook.com) ("infobae" OR "clarincom" OR "lanacioncom" OR "todonoticias" OR "ambito" OR "cronistacom" OR "Milei" OR "Dólar" OR "ANSES")',
+ // 4. Instagram & Facebook Medios Digitales Jóvenes / Virales Informativos
+ '(site:instagram.com/p/ OR site:instagram.com/reel/ OR site:facebook.com) ("filonewsok" OR "cortanoticias" OR "elcancillercom" OR "resumidoinfo" OR "redaccioncomar" OR "chequeado")',
+ // 5. Instagram & Facebook Fútbol Argentino (Boca, River, Liga, Selección)
+ '(site:instagram.com/p/ OR site:instagram.com/reel/ OR site:facebook.com) ("Boca Juniors" OR "River Plate" OR "Selección Argentina" OR "Messi" OR "Scaloni" OR "diarioole" OR "tycsports" OR "espnargentina" OR "sc_espn")',
+ // 6. Instagram & Facebook Automovilismo y Polideportivo (Colapinto, F1, Tenis, Boxeo)
+ '(site:instagram.com/p/ OR site:instagram.com/reel/ OR site:facebook.com) ("Colapinto" OR "Fórmula 1" OR "dobleamarillaok" OR "bolavipar" OR "carburando" OR "campeonesnet" OR "Los Pumas")',
+ // 7. Instagram & Facebook Farándula y TV (LAM, GH, Wanda, Icardi, China Suárez, Tinelli)
+ '(site:instagram.com/p/ OR site:instagram.com/reel/ OR site:facebook.com) ("Gran Hermano" OR "Wanda Nara" OR "China Suárez" OR "Mauro Icardi" OR "elejercitodelam" OR "americatv" OR "telefe" OR "paparazzi")',
+ // 8. Instagram & Facebook Streaming Argentino (Luzu, Olga, Blender, Bondi)
+ '(site:instagram.com/p/ OR site:instagram.com/reel/ OR site:facebook.com) ("Luzu TV" OR "Olga" OR "luzu.tv" OR "olgaenvivo" OR "blender.ar" OR "bondi_liveok" OR "Nico Occhiato" OR "Migue Granados")',
+ // 9. Instagram & Facebook Música Urbana y Cultura Pop AR
+ '(site:instagram.com/p/ OR site:instagram.com/reel/ OR site:facebook.com) ("Luck Ra" OR "Tiago PZK" OR "Lit Killah" OR "La Joaqui" OR "Duki" OR "Bizarrap" OR "María Becerra" OR "Emilia Mernes" OR "billboardar")',
+ // 10. TikTok Viral Argentina & Santa Cruz
+ '(site:tiktok.com/@ OR site:tiktok.com/t/) ("Argentina" OR "Santa Cruz" OR "Caleta Olivia" OR "noticia" OR "urgente" OR "viral")',
+ // 11. X / Twitter Último Momento y Tendencias AR
+ '(site:x.com/ OR site:twitter.com/) ("Caleta Olivia" OR "Santa Cruz" OR "Argentina" OR "urgente" OR "último momento" OR "tendencia")',
+ // 12. YouTube Shorts & Clips Informativos / Streaming
+ '(site:youtube.com/shorts OR site:youtu.be) ("Argentina" OR "Santa Cruz" OR "Caleta Olivia" OR "Luzu" OR "Olga" OR "TyC Sports" OR "TN")',
+ // 13. Threads Argentina
+ '(site:threads.net) ("Argentina" OR "Santa Cruz" OR "Caleta Olivia" OR "noticia" OR "urgente")'
  ];
 
- const seleccionadas = categoriaFiltro === 'regional'
- ? [queries[0]]
- : categoriaFiltro === 'deportes'
- ? [queries[1]]
- : categoriaFiltro === 'espectaculos'
- ? [queries[2], queries[3]]
- : queries;
+ const filtroLow = categoriaFiltro.toLowerCase();
+ let seleccionadas;
+ if (filtroLow === 'regional') {
+ seleccionadas = [queries[0], queries[1], queries[2], queries[11]];
+ } else if (filtroLow === 'deportes') {
+ seleccionadas = [queries[5], queries[6], queries[11]];
+ } else if (filtroLow === 'espectaculos') {
+ seleccionadas = [queries[7], queries[8], queries[9], queries[10]];
+ } else if (filtroLow === 'nacional') {
+ seleccionadas = [queries[3], queries[4], queries[11], queries[13]];
+ } else if (filtroLow === 'tiktok') {
+ seleccionadas = [queries[10], queries[12]];
+ } else if (filtroLow === 'x' || filtroLow === 'twitter') {
+ seleccionadas = [queries[11], queries[13]];
+ } else {
+ // Mezcla equilibrada de 7 consultas para cubrir todas las redes y rubros sin gastar de más
+ seleccionadas = [queries[0], queries[1], queries[3], queries[5], queries[7], queries[8], queries[10], queries[11]];
+ }
 
  const respuestas = await Promise.all(
  seleccionadas.map(q => llamarSerperApi('search', { q, gl: 'ar', hl: 'es', num: 8, tbs: 'qdr:d' }))
@@ -1655,21 +1836,33 @@ async function obtenerCandidatasRedesSociales(categoriaFiltro = '') {
  if (!item.link || vistos.has(item.link)) continue;
  vistos.add(item.link);
 
- const esIg = item.link.includes('instagram.com');
- const esTk = item.link.includes('tiktok.com');
- const esX = item.link.includes('x.com') || item.link.includes('twitter.com');
- const medioRed = esIg ? 'INSTAGRAM' : (esTk ? 'TIKTOK' : (esX ? 'X / TWITTER' : 'FACEBOOK'));
+ const uLow = item.link.toLowerCase();
+ const esIg = uLow.includes('instagram.com');
+ const esTk = uLow.includes('tiktok.com');
+ const esX = uLow.includes('x.com') || uLow.includes('twitter.com');
+ const esYt = uLow.includes('youtube.com') || uLow.includes('youtu.be');
+ const esTh = uLow.includes('threads.net');
+ const medioRed = esIg
+ ? 'INSTAGRAM'
+ : (esTk
+ ? 'TIKTOK'
+ : (esX
+ ? 'X / TWITTER'
+ : (esYt ? 'YOUTUBE SHORTS' : (esTh ? 'THREADS' : 'FACEBOOK'))));
+
  const snippetLimpio = (item.snippet || '').replace(/\s{2,}/g, ' ').trim();
- const tituloBase = (item.title || '').replace(/\s*\|\s*Instagram|\s*-\s*Facebook|\s*\|\s*TikTok|\s*\/\s*X/gi, '').trim();
+ const tituloBase = (item.title || '')
+ .replace(/\s*\|\s*Instagram|\s*-\s*Facebook|\s*\|\s*TikTok|\s*\/\s*X|\s*-\s*YouTube|\s*•\s*Threads/gi, '')
+ .trim();
  const tituloFinal = snippetLimpio.length > 35 ? snippetLimpio.slice(0, 135) : tituloBase;
  if (tituloFinal.length <= 20) continue;
 
  const fullTxt = `${tituloBase} ${snippetLimpio}`;
- const catOrig = /caleta|santa cruz|vidal|gallegos|truncado|las heras|comodoro/i.test(fullTxt)
+ const catOrig = /caleta|santa cruz|vidal|gallegos|truncado|las heras|comodoro|chubut|patagonia|ruta 3/i.test(fullTxt)
  ? 'regional'
- : (/boca|river|selecci[óo]n|colapinto|f[úu]tbol|messi|tyc|ol[ée]|espn/i.test(fullTxt)
+ : (/boca|river|selecci[óo]n|colapinto|f[úu]tbol|messi|tyc|ol[ée]|espn|f[óo]rmula 1|los pumas/i.test(fullTxt)
  ? 'deportes'
- : (esTemaFarandula(fullTxt) || /gran hermano|luzu|olga|filonews|show|m[úu]sica|luck ra|tiago pzk|duki|bizarrap/i.test(fullTxt) ? 'espectaculos' : 'nacional'));
+ : (esTemaFarandula(fullTxt) || /gran hermano|luzu|olga|blender|bondi|filonews|show|m[úu]sica|luck ra|tiago pzk|duki|bizarrap|becerra|mernes/i.test(fullTxt) ? 'espectaculos' : 'nacional'));
 
  resultados.push({
  titulo: tituloFinal,
@@ -1684,7 +1877,27 @@ async function obtenerCandidatasRedesSociales(categoriaFiltro = '') {
  });
  }
 
- return resultados.slice(0, 15);
+ // Balanceo por rubro para que .redes devuelva variedad real
+ const porCat = { regional: [], deportes: [], espectaculos: [], nacional: [] };
+ for (const r of resultados) {
+ (porCat[r.categoriaOrigen] || porCat.nacional).push(r);
+ }
+ const balanceados = [];
+ const orden = ['regional', 'deportes', 'espectaculos', 'nacional'];
+ let idxT = 0;
+ let vacios = 0;
+ while (balanceados.length < resultados.length && vacios < orden.length) {
+ const c = orden[idxT % orden.length];
+ idxT++;
+ if (porCat[c].length > 0) {
+ balanceados.push(porCat[c].shift());
+ vacios = 0;
+ } else {
+ vacios++;
+ }
+ }
+
+ return balanceados.slice(0, 15);
  } catch (e) {
  return [];
  }
@@ -1731,7 +1944,7 @@ async function extraerNoticiaDeLink(url, tituloParaResolver = '', medioParaResol
  try {
  let urlFinal = url || '';
 
- if (/instagram\.com|facebook\.com/i.test(urlFinal)) {
+ if (/instagram\.com|facebook\.com|tiktok\.com|x\.com|twitter\.com|threads\.net|youtube\.com\/shorts/i.test(urlFinal)) {
  const dataRed = await llamarSerperApi('search', { q: urlFinal, gl: 'ar', hl: 'es', num: 3 });
  const itemRed = dataRed?.organic?.[0];
  if (itemRed) {
@@ -2626,19 +2839,24 @@ async function enviarFotoConBotonesTelegram(imageBuffer, prefijo, copyCompleto, 
  await borrarMensajeTelegram(ultimoEstado.ultimo_message_id);
  }
 
+ if (!ultimoEstado.draft_id && ultimoEstado.titulo) {
+ ultimoEstado.draft_id = crypto.randomBytes(3).toString('hex');
+ }
+ const draftIdActual = ultimoEstado.draft_id || '';
  const { captionFoto, enviarTextoCompletoAparte } = prepararCaptionTelegram(prefijo, copyCompleto);
 
  const form = new FormData();
  form.append('chat_id', EDITOR_CHAT_ID);
  form.append('photo', new Blob([imageBuffer], { type: 'image/png' }), 'flyer_2k.png');
  form.append('caption', captionFoto);
- form.append('reply_markup', JSON.stringify(generarTecladoTactil()));
+ form.append('reply_markup', JSON.stringify(generarTecladoTactil(draftIdActual)));
 
  try {
  const r = await fetch(`https://api.telegram.org/bot${TELEGRAM_TOKEN}/sendPhoto`, { method: 'POST', body: form });
  const d = await r.json();
  if (d?.result?.message_id) {
  ultimoEstado.ultimo_message_id = d.result.message_id;
+ registrarBorradorEnHistorial(ultimoEstado, d.result.message_id);
  persistirEstadoEnDisco(ultimoEstado);
  }
  } catch (e) {}
@@ -3106,49 +3324,10 @@ setInterval(async () => {
  try {
  const ahoraAR = new Date(new Date().toLocaleString('en-US', { timeZone: 'America/Argentina/Rio_Gallegos' }));
  const hora = ahoraAR.getHours();
- if (hora >= 1 && hora < 7) return;
-
- const candidatas = await obtenerTodasLasCandidatasRadar();
- const ordenadas = ordenarCandidatasRelevantes(candidatas, false);
- const regexUrgenciaReal = /urgente|[úu]ltimo momento|alerta|corte total|vuelco|explosi[óo]n|terremoto|sismo|atentado|renunci[óo]|muri[óo]|falleci[óo]|paro total|caleta olivia|ram[óo]n santos/i;
-
- const primicia = ordenadas.find(c =>
- c.categoriaOrigen !== 'espectaculos' &&
- !esTemaFarandula(`${c.titulo} ${c.bajadaRss}`) &&
- c.antiguedadMinutos <= 22 &&
- (c.consensoMedios >= 3 || regexUrgenciaReal.test(c.titulo))
- );
-
- if (primicia) {
- const armada = await armarNoticiaDesdeCandidata(primicia, true, true);
- if (armada) {
- const etiquetaConsenso = armada.consensoMedios >= 3 ? ` • 🔥 TENDENCIA EN ${armada.consensoMedios} MEDIOS` : '';
- await enviarFotoConBotonesTelegram(
- armada.imageBuffer,
- `🚨 PRIMICIA DETECTADA (${armada.medio.toUpperCase()}${etiquetaConsenso})\n⏱️ Publicado: ${armada.antiguedadTexto} — ¿PUBLICAR AHORA?`,
- armada.noticiaIA.copy
- );
- }
- }
- } catch (e) {}
-}, 15 * 60 * 1000);
-
-setInterval(async () => {
- try {
- const ahoraAR = new Date(new Date().toLocaleString('en-US', { timeZone: 'America/Argentina/Rio_Gallegos' }));
- const hora = ahoraAR.getHours();
  const fechaHoy = ahoraAR.toISOString().slice(0, 10);
  if (hora >= 1 && hora < 7) return;
 
- const radar = await generarDatosRadar(false);
- if (radar) {
- await enviarFotoConBotonesTelegram(
- radar.imageBuffer,
- `🚨 RADAR (${radar.medio.toUpperCase()})\n⏱️ Publicado en el portal: ${radar.antiguedadTexto} — ¿QUERÉS PUBLICARLO?`,
- radar.noticiaIA.copy
- );
- }
-
+ // Ediciones fijas diarias: 08:00 hs Clima y 21:00 hs Resumen Diario
  if (hora === 8 && ultimoClimaDiaEnviado !== fechaHoy) {
  ultimoClimaDiaEnviado = fechaHoy;
  const { imageBuffer, noticiaIA } = await ejecutarParteClima();
@@ -3167,10 +3346,30 @@ setInterval(async () => {
  await fetch(`https://api.telegram.org/bot${TELEGRAM_TOKEN}/sendPhoto`, { method: 'POST', body: f });
  }
  }
+
+ // Avisos automáticos espaciados cada 1 hora y media (90 minutos por defecto)
+ const intervaloMs = Math.max(15, configSistema.intervaloAvisoMinutos || 90) * 60 * 1000;
+ const ahoraMs = Date.now();
+ if ((ahoraMs - (configSistema.ultimoAvisoAutomaticoMs || 0)) < intervaloMs) {
+ return;
+ }
+
+ configSistema.ultimoAvisoAutomaticoMs = ahoraMs;
+ guardarConfigSistema();
+
+ const radar = await generarDatosRadar(false);
+ if (radar) {
+ const etiquetaConsenso = radar.consensoMedios >= 3 ? ` • 🔥 TENDENCIA EN ${radar.consensoMedios} MEDIOS` : '';
+ await enviarFotoConBotonesTelegram(
+ radar.imageBuffer,
+ `🚨 RADAR (${radar.medio.toUpperCase()}${etiquetaConsenso})\n⏱️ Publicado: ${radar.antiguedadTexto} — ¿QUERÉS PUBLICARLO?`,
+ radar.noticiaIA.copy
+ );
+ }
  } catch (e) {
  console.error('Error en tarea programada:', e.message);
  }
-}, 60 * 60 * 1000);
+}, 5 * 60 * 1000);
 
 app.get('/radar', async (req, res) => {
  const radar = await generarDatosRadar(true);
@@ -3249,8 +3448,15 @@ app.post('/webhook-telegram', async (req, res) => {
  }
 
  const fileId = (msg.photo && msg.photo.length > 0 ? msg.photo[msg.photo.length - 1].file_id : '') || msg.voice?.file_id || msg.audio?.file_id || '';
+ const callbackMessageId = update.callback_query?.message?.message_id || null;
 
- req.body = { texto_crudo: texto, callback_query_id: callbackId, file_id: fileId, _directo_telegram: true };
+ req.body = {
+ texto_crudo: texto,
+ callback_query_id: callbackId,
+ _callback_message_id: callbackMessageId,
+ file_id: fileId,
+ _directo_telegram: true
+ };
  return manejarPedidoGenerar(req, res);
  } catch (e) {
  return res.status(200).send('OK');
@@ -3262,7 +3468,7 @@ app.post('/generar', (req, res) => manejarPedidoGenerar(req, res));
 async function manejarPedidoGenerar(req, res) {
  try {
  let {
- foto_url, file_path, file_id, texto_crudo, callback_query_id,
+ foto_url, file_path, file_id, texto_crudo, callback_query_id, _callback_message_id,
  categoria, titulo, destacar, bajada, fill_mode, _directo_telegram
  } = req.body;
 
@@ -3277,12 +3483,29 @@ async function manejarPedidoGenerar(req, res) {
  ultimoComandoTimestamp = ahoraMs;
 
  if (callback_query_id) {
- await responderCallbackTelegram(callback_query_id, '⚡ Procesando en El Registro Sur v13.0...');
+ await responderCallbackTelegram(callback_query_id, '⚡ Procesando en El Registro Sur...');
  }
 
- const matchComando = texto_crudo.match(/^\.([a-zA-ZáéíóúñÁÉÍÓÚÑ0-9]+)\s*([\s\S]*)$/);
+ const matchComando = texto_crudo.match(/^\.([a-zA-ZáéíóúñÁÉÍÓÚÑ0-9]+)(?::([a-f0-9]{4,12}))?\s*([\s\S]*)$/i);
  const comando = matchComando ? matchComando[1].toLowerCase() : '';
- const argumento = matchComando ? matchComando[2].trim() : texto_crudo;
+ const draftIdBoton = matchComando && matchComando[2] ? matchComando[2].toLowerCase() : '';
+ const argumento = matchComando ? matchComando[3].trim() : texto_crudo;
+
+ const comandosSobreBorrador = new Set([
+ 'publicar', 'comandopublicar', 'encolar', 'programar', 'descartar',
+ 'editar', 'modificar', 'comandoeditar',
+ 'duelo', 'lupa', 'cita', 'dato', 'cronologia', 'versus', 'servicios',
+ 'carrusel', 'auditar', 'comandoauditar', 'historia', 'comandohistoria',
+ 'expandir', 'comandoexpandir', 'urgente', 'comandourgente', 'normal', 'comandonormal', 'ia', 'comandoia'
+ ]);
+
+ if (comandosSobreBorrador.has(comando) && (draftIdBoton || _callback_message_id)) {
+ const activacion = await activarBorradorEspecifico(draftIdBoton, _callback_message_id);
+ if (activacion.especificado && !activacion.encontrado) {
+ await enviarMensajeTelegram('⚠️ Ese boceto antiguo ya expiró de la memoria del servidor. Pedí .radar o .top para generar uno nuevo.');
+ return res.json({ ok: true, descartado: true, imagen_base64: '' });
+ }
+ }
 
  const entradaArchivo = foto_url || file_path || file_id || '';
  const archivoTelegram = await resolverArchivoTelegram(entradaArchivo);
@@ -3296,7 +3519,7 @@ async function manejarPedidoGenerar(req, res) {
  nuevaFotoTelegram = archivoTelegram.url;
  }
 
- const replyMarkupJson = JSON.stringify(generarTecladoTactil());
+ const replyMarkupJson = JSON.stringify(generarTecladoTactil(ultimoEstado?.draft_id));
 
  if (comando === 'publicar' || comando === 'comandopublicar') {
  await asegurarBorradorActivo();
@@ -3368,14 +3591,28 @@ async function manejarPedidoGenerar(req, res) {
  return res.json({ ok: true, descartado: true, imagen_base64: '' });
  }
 
+ if (comando === 'frecuencia' || comando === 'intervalo') {
+ const mins = parseInt(argumento, 10);
+ if (!mins || mins < 15 || mins > 720) {
+ await enviarMensajeTelegram(`⏱️ Frecuencia actual de avisos automáticos: cada ${configSistema.intervaloAvisoMinutos} minutos.\nPara cambiarla mandá por ejemplo: .frecuencia 90 (1h 30m) o .frecuencia 120 (2h).`);
+ return res.json({ ok: true, descartado: true, imagen_base64: '' });
+ }
+ configSistema.intervaloAvisoMinutos = mins;
+ guardarConfigSistema();
+ await enviarMensajeTelegram(`✅ Frecuencia de avisos automáticos actualizada: ahora te llegará 1 aviso cada ${mins} minutos.`);
+ return res.json({ ok: true, descartado: true, imagen_base64: '' });
+ }
+
  if (comando === 'estado' || comando === 'status') {
  verificarReinicioEstadisticasDia();
  const memMb = Math.round(process.memoryUsage().rss / 1024 / 1024);
- const txtEstado = `📊 TABLERO DE CONTROL (EL REGISTRO SUR v13.0 + CLAUDE):\n\n` +
+ const txtEstado = `📊 TABLERO DE CONTROL (EL REGISTRO SUR v15.1 + CLAUDE):\n\n` +
  `• Motor IA: ${anthropicCliente ? 'Claude Activo + Groq Respaldo' : 'Groq Activo (Claude listo para clave)'}\n` +
+ `• Fuentes activas: ${FUENTES_RSS_RADAR.length} portales RSS/Web + 14 radares de redes sociales\n` +
+ `• Avisos automáticos: cada ${configSistema.intervaloAvisoMinutos} min (1h 30m)\n` +
  `• Borrador activo: ${ultimoEstado.titulo || 'Ninguno'}\n` +
+ `• Bocetos recordados por botón: ${registroBorradoresPorId.size}\n` +
  `• En cola programada (+2h): ${colaPublicacion.length} noticias\n` +
- `• En cola de borradores: ${colaBorradores.length}\n` +
  `• Llamadas IA hoy: ${estadisticasDia.groqLlamadas}\n` +
  `• Llamadas a Serper hoy: ${estadisticasDia.serperLlamadas} (Ahorradas por caché 24h: ${estadisticasDia.serperCacheHits})\n` +
  `• Placas 2K generadas hoy: ${estadisticasDia.placasRenderizadas}\n` +
@@ -3414,7 +3651,7 @@ async function manejarPedidoGenerar(req, res) {
 .top (o .lista) → Top 10 mezclado (Regional, Fútbol, Show, País) (.1 a .10)
 .futbol (o .deportes) → Top 10 de Boca, River, Selección, Colapinto y Liga (.1 a .10)
 .show (o .farandula) → Top 10 de Farándula, Streaming (Luzu/Olga), GH y Música (.1 a .10)
-.redes (o .ig / .fb) → Top 10 fresco de Instagram y Facebook (.1 a .10)
+.redes [caleta/futbol/show/pais] → Top 10 de Instagram, Facebook, TikTok y X (.1 a .10)
 .radar → Arma directo la noticia más importante sin repetir nunca
 .mercados (o .dolar) → Pizarra en vivo de Dólar Oficial, Blue, MEP y Energía
 .ruta3 / .clima / .resumen → Coberturas especiales
@@ -3438,31 +3675,41 @@ async function manejarPedidoGenerar(req, res) {
 .editar [cambio] → Corrige titular, bajada o copy con Claude
 .encolar → Programa el boceto para salir en +2 horas
 .cola → Muestra las noticias programadas
-.estado → Muestra motor IA activo, consumo de créditos y RAM
+.frecuencia [min] → Cambia cada cuántos minutos llega aviso automático (default 90)
+.estado → Muestra motor IA, fuentes, frecuencia y consumo
 .descartar → Borra el boceto actual y recupera el anterior
 .publicar → Sube a Facebook e Instagram vía Make`;
  await enviarMensajeTelegram(textoAyuda);
  return res.json({ ok: true, descartado: true, imagen_base64: '' });
  }
 
- if (comando === 'redes' || comando === 'ig' || comando === 'fb') {
- const filtroRed = argumento.toLowerCase().includes('futbol') || argumento.toLowerCase().includes('deporte')
+ if (comando === 'redes' || comando === 'ig' || comando === 'fb' || comando === 'tiktok') {
+ const argLow = argumento.toLowerCase();
+ const filtroRed = comando === 'tiktok' || argLow.includes('tiktok')
+ ? 'tiktok'
+ : (argLow.includes('caleta') || argLow.includes('regional') || argLow.includes('santa cruz')
+ ? 'regional'
+ : (argLow.includes('futbol') || argLow.includes('deporte')
  ? 'deportes'
- : (argumento.toLowerCase().includes('show') || argumento.toLowerCase().includes('farandula') ? 'espectaculos' : '');
+ : (argLow.includes('show') || argLow.includes('farandula')
+ ? 'espectaculos'
+ : (argLow.includes('pais') || argLow.includes('nacional')
+ ? 'nacional'
+ : (argLow === 'x' || argLow.includes('twitter') ? 'x' : '')))));
  const candidatasRedes = await obtenerCandidatasRedesSociales(filtroRed);
  ultimasTopCandidatas = candidatasRedes.slice(0, 10);
 
  if (ultimasTopCandidatas.length === 0) {
- await enviarMensajeTelegram('🔎 No se detectaron posteos nuevos en Instagram/Facebook ahora. Probá .top para ver los portales.');
+ await enviarMensajeTelegram('🔎 No se detectaron posteos nuevos en redes ahora. Probá .top para ver los portales.');
  return res.json({ ok: true, descartado: true, imagen_base64: '' });
  }
 
  const iconosRubro = { regional: '📍', deportes: '⚽', espectaculos: '🎭', tendencias: '🔥', nacional: '🇦🇷', internacional: '🌎' };
  const listadoRedes = ultimasTopCandidatas.map((c, idx) =>
- `${idx + 1}. ${iconosRubro[c.categoriaOrigen] || '📱'} [${c.medio} — ⏱️ ${c.antiguedadTexto})]\n${c.titulo}`
+ `${idx + 1}. ${iconosRubro[c.categoriaOrigen] || '📱'} [${c.medio} — ⏱️ ${c.antiguedadTexto}]\n${c.titulo}`
  ).join('\n\n');
 
- await enviarMensajeTelegram(`📱 TOP ${ultimasTopCandidatas.length} FRESCO EN INSTAGRAM Y FACEBOOK:
+ await enviarMensajeTelegram(`📱 TOP ${ultimasTopCandidatas.length} FRESCO EN REDES (IG / FB / TIKTOK / X):
 
 ${listadoRedes}
 
@@ -4287,6 +4534,7 @@ ${listadoTexto}
  const textoAntiguedadFinal = esEdicion ? (ultimoEstado.antiguedad_texto || 'Borrador editado') : antiguedadLink.texto;
 
  const nuevoEstado = {
+ draft_id: esEdicion && ultimoEstado.draft_id ? ultimoEstado.draft_id : crypto.randomBytes(3).toString('hex'),
  foto_url: fotoFinalParaPlaca,
  foto_original_url: fotoOriginalGuardar,
  foto_secundaria_url: '',
@@ -4390,4 +4638,4 @@ app.get('/ultimo-borrador', (req, res) => {
 });
 
 const PORT = process.env.PORT || 3000;
-app.listen(PORT, () => console.log(`El Registro Sur v13.0 Agencia Total + Claude listo en puerto ${PORT}`));
+app.listen(PORT, () => console.log(`El Registro Sur v13.0 Agencia Total + Claude listo en puerto 
