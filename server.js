@@ -3745,7 +3745,7 @@ ${listadoRedes}
  const listadoTexto = ultimasTopCandidatas.map((c, idx) => {
  const tagConsenso = (c.consensoMedios || 1) >= 3 ? ` 🔥(${c.consensoMedios} medios)` : '';
  const ico = iconosRubro[c.rubro || c.categoriaOrigen] || '📰';
- return `${idx + 1}. ${ico} [${c.medio}${tagConsenso} — ⏱️ ${c.antiguedadTexto})]\n${c.titulo}`;
+ return `${idx + 1}. ${ico} [${c.medio}${tagConsenso} — ⏱️ ${c.antiguedadTexto}]\n${c.titulo}`;
  }).join('\n\n');
 
  await enviarMensajeTelegram(`${encabezadoTop}
@@ -4638,4 +4638,4 @@ app.get('/ultimo-borrador', (req, res) => {
 });
 
 const PORT = process.env.PORT || 3000;
-app.listen(PORT, () => console.log(`El Registro Sur v13.0 Agencia Total + Claude listo en puerto 
+app.listen(PORT, () => console.log(`El Registro Sur v13.0 Agencia Total + Claude listo en puerto ${PORT}`));
