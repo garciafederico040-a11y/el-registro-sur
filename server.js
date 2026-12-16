@@ -232,6 +232,7 @@ function esTemaFarandula(texto) {
  return REGEX_FARANDULA.test(String(texto || ''));
 }
 
+const MAX_BORRADORES_HISTORIAL = 7;
 const registroBorradoresPorId = new Map();
 const registroBorradoresPorMensaje = new Map();
 
@@ -455,17 +456,42 @@ function verificarReinicioEstadisticasDia() {
 
 let browserGlobal = null;
 let contadorRendersBrowser = 0;
+let timerCierreBrowser = null;
+
+async function cerrarBrowserGlobal() {
+ if (timerCierreBrowser) {
+ clearTimeout(timerCierreBrowser);
+ timerCierreBrowser = null;
+ }
+ if (browserGlobal) {
+ const inst = browserGlobal;
+ browserGlobal = null;
+ contadorRendersBrowser = 0;
+ try { await inst.close(); } catch (e) {}
+ }
+ if (typeof global.gc === 'function') {
+ try { global.gc(); } catch (e) {}
+ }
+}
+
+function programarCierreBrowserInactivo(delayMs = 20000) {
+ if (timerCierreBrowser) clearTimeout(timerCierreBrowser);
+ timerCierreBrowser = setTimeout(() => {
+ cerrarBrowserGlobal().catch(() => {});
+ }, delayMs);
+}
 
 async function obtenerBrowserSingleton() {
+ if (timerCierreBrowser) {
+ clearTimeout(timerCierreBrowser);
+ timerCierreBrowser = null;
+ }
  try {
- if (browserGlobal && browserGlobal.isConnected() && contadorRendersBrowser < 25) {
+ if (browserGlobal && browserGlobal.isConnected() && contadorRendersBrowser < 12) {
  contadorRendersBrowser++;
  return browserGlobal;
  }
- if (browserGlobal) {
- try { await browserGlobal.close(); } catch (e) {}
- browserGlobal = null;
- }
+ await cerrarBrowserGlobal();
  } catch (e) {
  browserGlobal = null;
  }
@@ -480,7 +506,16 @@ async function obtenerBrowserSingleton() {
  '--disable-gpu',
  '--disable-web-security',
  '--no-zygote',
- '--disable-extensions'
+ '--disable-extensions',
+ '--disable-background-networking',
+ '--disable-default-apps',
+ '--disable-sync',
+ '--disable-translate',
+ '--metrics-recording-only',
+ '--mute-audio',
+ '--no-first-run',
+ '--renderer-process-limit=1',
+ '--js-flags=--max-old-space-size=192'
  ]
  });
  return browserGlobal;
@@ -550,7 +585,7 @@ async function restaurarEstadoDesdeSupabaseAlArrancar() {
 
  const draftsRemotos = await leerClaveSistemaSupabase('sys:drafts');
  if (Array.isArray(draftsRemotos)) {
- for (const d of draftsRemotos) {
+ for (const d of draftsRemotos.slice(-MAX_BORRADORES_HISTORIAL)) {
  if (d && d.draft_id && d.titulo && !registroBorradoresPorId.has(d.draft_id)) {
  registroBorradoresPorId.set(d.draft_id, {
  ...d,
@@ -597,36 +632,60 @@ function cargarConfigSistema() {
  } catch (e) {}
 }
 
-function guardarRegistroBorradoresEnDisco() {
- try {
- const entradas = Array.from(registroBorradoresPorId.entries()).slice(0, 15).map(([id, est], idx) => [
- id,
- {
- ...est,
- imagen_base64_cache: idx < 10 && est.imagen_buffer ? est.imagen_buffer.toString('base64') : (idx < 10 ? est.imagen_base64_cache || '' : ''),
+function crearCopiaLivianaBorrador(estado, idForzado = '') {
+ const id = String(idForzado || estado.draft_id || crypto.randomBytes(3).toString('hex')).trim();
+ const urlHttp = (estado.foto_original_url && String(estado.foto_original_url).startsWith('http'))
+ ? estado.foto_original_url
+ : (String(estado.foto_url || '').startsWith('http') ? estado.foto_url : '');
+ const urlSecHttp = String(estado.foto_secundaria_url || '').startsWith('http') ? estado.foto_secundaria_url : '';
+
+ return {
+ draft_id: id,
+ categoria: estado.categoria || '',
+ titulo: estado.titulo || '',
+ destacar: estado.destacar || '',
+ bajada: estado.bajada || '',
+ copy: String(estado.copy || '').slice(0, 2200),
+ dato_clave: estado.dato_clave || '',
+ autor_cita: estado.autor_cita || '',
+ etiqueta_duelo_1: estado.etiqueta_duelo_1 || 'PROTAGONISTA 1',
+ etiqueta_duelo_2: estado.etiqueta_duelo_2 || 'PROTAGONISTA 2',
+ hitos_cronologia: Array.isArray(estado.hitos_cronologia) ? [...estado.hitos_cronologia] : [],
+ versus_antes: estado.versus_antes || null,
+ versus_ahora: estado.versus_ahora || null,
+ items_servicios: Array.isArray(estado.items_servicios) ? [...estado.items_servicios] : [],
+ fuente_credito: estado.fuente_credito || 'EL REGISTRO SUR',
+ pin_geografico: estado.pin_geografico || '',
+ antiguedad_texto: estado.antiguedad_texto || '',
+ busqueda_foto_web: estado.busqueda_foto_web || estado.titulo || '',
+ busqueda_foto_secundaria: estado.busqueda_foto_secundaria || '',
+ prompt_imagen_ia: estado.prompt_imagen_ia || 'Argentina journalism photography',
+ foto_url: urlHttp,
+ foto_original_url: urlHttp,
+ foto_secundaria_url: urlSecHttp,
+ fotos_usadas: Array.isArray(estado.fotos_usadas) ? estado.fotos_usadas.filter(u => String(u).startsWith('http')).slice(0, 5) : (urlHttp ? [urlHttp] : []),
+ foco_vertical: estado.foco_vertical || '18%',
+ logo_esquina: estado.logo_esquina || 'ninguno',
+ fill_mode: estado.fill_mode || 'cover',
+ modo_visual: estado.modo_visual || 'estandar',
+ urgente: Boolean(estado.urgente),
+ ultimo_message_id: estado.ultimo_message_id || null,
  imagen_buffer: null,
  historia_buffer: null,
+ reel_marco_buffer: null,
  carrusel_buffers: []
- }
+ };
+}
+
+function guardarRegistroBorradoresEnDisco() {
+ try {
+ const entradas = Array.from(registroBorradoresPorId.entries()).slice(-MAX_BORRADORES_HISTORIAL).map(([id, est]) => [
+ id,
+ crearCopiaLivianaBorrador(est, id)
  ]);
- const mensajes = Array.from(registroBorradoresPorMensaje.entries()).slice(0, 40);
+ const mensajes = Array.from(registroBorradoresPorMensaje.entries()).slice(-20);
  fs.writeFileSync(RUTA_REGISTRO_BORRADORES, JSON.stringify({ entradas, mensajes }), 'utf-8');
- const livianosSupabase = Array.from(registroBorradoresPorId.entries()).slice(-8).map(([id, est]) => ({
- draft_id: id,
- categoria: est.categoria || '',
- titulo: est.titulo || '',
- destacar: est.destacar || '',
- bajada: est.bajada || '',
- copy: String(est.copy || '').slice(0, 1200),
- foto_url: est.foto_original_url || (String(est.foto_url || '').startsWith('http') ? est.foto_url : ''),
- foto_original_url: est.foto_original_url || '',
- foco_vertical: est.foco_vertical || '18%',
- logo_esquina: est.logo_esquina || 'ninguno',
- pin_geografico: est.pin_geografico || '',
- fuente_credito: est.fuente_credito || 'EL REGISTRO SUR',
- modo_visual: est.modo_visual || 'estandar',
- urgente: Boolean(est.urgente)
- }));
+ const livianosSupabase = entradas.map(([, est]) => est);
  guardarClaveSistemaSupabase('sys:drafts', livianosSupabase);
  } catch (e) {}
 }
@@ -636,24 +695,17 @@ function cargarRegistroBorradoresDesdeDisco() {
  if (fs.existsSync(RUTA_REGISTRO_BORRADORES)) {
  const data = JSON.parse(fs.readFileSync(RUTA_REGISTRO_BORRADORES, 'utf-8'));
  if (Array.isArray(data.entradas)) {
- for (const [id, raw] of data.entradas) {
+ for (const [id, raw] of data.entradas.slice(-MAX_BORRADORES_HISTORIAL)) {
  if (id && raw && raw.titulo) {
- registroBorradoresPorId.set(id, {
- ...raw,
- draft_id: id,
- fotos_usadas: Array.isArray(raw.fotos_usadas) ? raw.fotos_usadas : [],
- hitos_cronologia: Array.isArray(raw.hitos_cronologia) ? raw.hitos_cronologia : [],
- items_servicios: Array.isArray(raw.items_servicios) ? raw.items_servicios : [],
- imagen_buffer: raw.imagen_base64_cache ? Buffer.from(raw.imagen_base64_cache, 'base64') : null,
- historia_buffer: null,
- carrusel_buffers: []
- });
+ registroBorradoresPorId.set(id, crearCopiaLivianaBorrador(raw, id));
  }
  }
  }
  if (Array.isArray(data.mensajes)) {
- for (const [msgId, dId] of data.mensajes) {
- if (msgId && dId) registroBorradoresPorMensaje.set(String(msgId), String(dId));
+ for (const [msgId, dId] of data.mensajes.slice(-20)) {
+ if (msgId && dId && registroBorradoresPorId.has(String(dId))) {
+ registroBorradoresPorMensaje.set(String(msgId), String(dId));
+ }
  }
  }
  }
@@ -669,26 +721,69 @@ function registrarBorradorEnHistorial(estado, messageId = null) {
  if (registroBorradoresPorId.has(id)) {
  registroBorradoresPorId.delete(id);
  }
- registroBorradoresPorId.set(id, {
- ...estado,
- draft_id: id,
- fotos_usadas: Array.isArray(estado.fotos_usadas) ? [...estado.fotos_usadas] : [],
- hitos_cronologia: Array.isArray(estado.hitos_cronologia) ? [...estado.hitos_cronologia] : [],
- items_servicios: Array.isArray(estado.items_servicios) ? [...estado.items_servicios] : []
- });
- while (registroBorradoresPorId.size > 35) {
+ // Guarda solo metadatos y URLs en memoria (sin buffers PNG ni base64 pesados)
+ registroBorradoresPorId.set(id, crearCopiaLivianaBorrador(estado, id));
+ while (registroBorradoresPorId.size > MAX_BORRADORES_HISTORIAL) {
  const oldestKey = registroBorradoresPorId.keys().next().value;
  registroBorradoresPorId.delete(oldestKey);
+ for (const [mId, dId] of registroBorradoresPorMensaje.entries()) {
+ if (dId === oldestKey) registroBorradoresPorMensaje.delete(mId);
+ }
  }
  if (messageId) {
  registroBorradoresPorMensaje.set(String(messageId), id);
- while (registroBorradoresPorMensaje.size > 60) {
+ while (registroBorradoresPorMensaje.size > 20) {
  const oldestMsg = registroBorradoresPorMensaje.keys().next().value;
  registroBorradoresPorMensaje.delete(oldestMsg);
  }
  }
  guardarRegistroBorradoresEnDisco();
  return id;
+}
+
+async function regenerarBufferDeEstadoSiFalta(estadoObj) {
+ if (!estadoObj || estadoObj.imagen_buffer || !estadoObj.titulo) return;
+ try {
+ let fotoParaRender = estadoObj.foto_url || estadoObj.foto_original_url || '';
+ if (!fotoParaRender) {
+ const resImg = await auditarYResolverImagen({
+ fotoCandidataUrl: '',
+ esFotoManualDelEditor: false,
+ titulo: estadoObj.titulo,
+ bajada: estadoObj.bajada,
+ categoria: estadoObj.categoria,
+ busquedasSugeridas: [estadoObj.busqueda_foto_web || estadoObj.titulo],
+ promptIaSugerido: estadoObj.prompt_imagen_ia
+ });
+ fotoParaRender = resImg.urlFinal;
+ estadoObj.foto_url = resImg.urlFinal;
+ estadoObj.foto_original_url = resImg.urlOriginal || resImg.urlFinal;
+ }
+ estadoObj.imagen_buffer = await renderizarFlyer({
+ categoria: estadoObj.categoria,
+ titulo: estadoObj.titulo,
+ destacar: estadoObj.destacar,
+ bajada: estadoObj.bajada,
+ datoClave: estadoObj.dato_clave,
+ autorCita: estadoObj.autor_cita,
+ etiquetaDuelo1: estadoObj.etiqueta_duelo_1,
+ etiquetaDuelo2: estadoObj.etiqueta_duelo_2,
+ hitosCronologia: estadoObj.hitos_cronologia,
+ versusAntes: estadoObj.versus_antes,
+ versusAhora: estadoObj.versus_ahora,
+ itemsServicios: estadoObj.items_servicios,
+ fuenteCredito: estadoObj.fuente_credito || 'EL REGISTRO SUR',
+ pinGeografico: estadoObj.pin_geografico,
+ fotoFinalUrl: fotoParaRender,
+ fotoSecundariaUrl: estadoObj.foto_secundaria_url,
+ focoVertical: estadoObj.foco_vertical,
+ logoEsquina: estadoObj.logo_esquina,
+ expandirSinCloudinary: estadoObj.fill_mode === 'contain',
+ esUrgente: estadoObj.urgente,
+ esHistoria: false,
+ modoVisual: estadoObj.modo_visual || 'estandar'
+ });
+ } catch (e) {}
 }
 
 async function activarBorradorEspecifico(draftId = '', messageId = null) {
@@ -706,37 +801,13 @@ async function activarBorradorEspecifico(draftId = '', messageId = null) {
  ultimoEstado = {
  ...ultimoEstado,
  ...encontrado,
- draft_id: targetId
+ draft_id: targetId,
+ historia_buffer: null,
+ reel_marco_buffer: null,
+ carrusel_buffers: []
  };
- if (!ultimoEstado.imagen_buffer && ultimoEstado.titulo) {
- try {
- ultimoEstado.imagen_buffer = await renderizarFlyer({
- categoria: ultimoEstado.categoria,
- titulo: ultimoEstado.titulo,
- destacar: ultimoEstado.destacar,
- bajada: ultimoEstado.bajada,
- datoClave: ultimoEstado.dato_clave,
- autorCita: ultimoEstado.autor_cita,
- etiquetaDuelo1: ultimoEstado.etiqueta_duelo_1,
- etiquetaDuelo2: ultimoEstado.etiqueta_duelo_2,
- hitosCronologia: ultimoEstado.hitos_cronologia,
- versusAntes: ultimoEstado.versus_antes,
- versusAhora: ultimoEstado.versus_ahora,
- itemsServicios: ultimoEstado.items_servicios,
- fuenteCredito: ultimoEstado.fuente_credito || 'EL REGISTRO SUR',
- pinGeografico: ultimoEstado.pin_geografico,
- fotoFinalUrl: ultimoEstado.foto_url,
- fotoSecundariaUrl: ultimoEstado.foto_secundaria_url,
- focoVertical: ultimoEstado.foco_vertical,
- logoEsquina: ultimoEstado.logo_esquina,
- expandirSinCloudinary: ultimoEstado.fill_mode === 'contain',
- esUrgente: ultimoEstado.urgente,
- esHistoria: false,
- modoVisual: ultimoEstado.modo_visual || 'estandar'
- });
+ await regenerarBufferDeEstadoSiFalta(ultimoEstado);
  registrarBorradorEnHistorial(ultimoEstado);
- } catch (e) {}
- }
  persistirEstadoEnDisco(ultimoEstado);
  return { encontrado: true, especificado: true, targetId };
 }
@@ -821,13 +892,7 @@ function persistirEstadoEnDisco(estado) {
  if (!estado || !estado.titulo) return;
  if (!estado.draft_id) estado.draft_id = crypto.randomBytes(3).toString('hex');
  registrarBorradorEnHistorial(estado, estado.ultimo_message_id || null);
- const copiaLiviana = {
- ...estado,
- imagen_base64_cache: estado.imagen_buffer ? estado.imagen_buffer.toString('base64') : '',
- imagen_buffer: null,
- historia_buffer: null,
- carrusel_buffers: []
- };
+ const copiaLiviana = crearCopiaLivianaBorrador(estado, estado.draft_id);
  fs.writeFileSync(RUTA_CACHE_ESTADO, JSON.stringify(copiaLiviana), 'utf-8');
  } catch (e) {}
 }
@@ -839,13 +904,7 @@ function cargarEstadoDesdeDisco() {
  if (raw && raw.titulo) {
  ultimoEstado = {
  ...ultimoEstado,
- ...raw,
- fotos_usadas: Array.isArray(raw.fotos_usadas) ? raw.fotos_usadas : [],
- hitos_cronologia: Array.isArray(raw.hitos_cronologia) ? raw.hitos_cronologia : [],
- items_servicios: Array.isArray(raw.items_servicios) ? raw.items_servicios : [],
- imagen_buffer: raw.imagen_base64_cache ? Buffer.from(raw.imagen_base64_cache, 'base64') : null,
- historia_buffer: null,
- carrusel_buffers: []
+ ...crearCopiaLivianaBorrador(raw, raw.draft_id || '')
  };
  }
  }
@@ -853,9 +912,14 @@ function cargarEstadoDesdeDisco() {
 }
 
 function guardarEnColaBorradores(nuevoEstado) {
- if (ultimoEstado && ultimoEstado.imagen_buffer && ultimoEstado.titulo) {
- colaBorradores.unshift({ ...ultimoEstado });
- if (colaBorradores.length > 5) colaBorradores.pop();
+ if (ultimoEstado && ultimoEstado.titulo) {
+ // Guardamos en colaBorradores solo metadatos livianos (máx 3) y liberamos los buffers anteriores
+ colaBorradores.unshift(crearCopiaLivianaBorrador(ultimoEstado, ultimoEstado.draft_id));
+ if (colaBorradores.length > 3) colaBorradores.pop();
+ ultimoEstado.imagen_buffer = null;
+ ultimoEstado.historia_buffer = null;
+ ultimoEstado.reel_marco_buffer = null;
+ ultimoEstado.carrusel_buffers = [];
  }
  if (!nuevoEstado.draft_id) {
  nuevoEstado.draft_id = crypto.randomBytes(3).toString('hex');
@@ -2246,7 +2310,7 @@ async function leerUnFeedRss(fuente) {
 
  const link = (linkMatch ? linkMatch[1] : '').replace(/<!\[CDATA\[|\]\]>/g, '').trim();
  const textoRssBruto = (descMatch ? descMatch[1] : '') + ' ' + (contentMatch ? contentMatch[1] : '');
- const bajadaRss = textoRssBruto.replace(/<!\[CDATA\[|\]\]>/g, '').replace(/<[^>]+>/g, ' ').replace(/\s{2,}/g, ' ').trim().slice(0, 750);
+ const bajadaRss = textoRssBruto.replace(/<!\[CDATA\[|\]\]>/g, '').replace(/<[^>]+>/g, ' ').replace(/\s{2,}/g, ' ').trim().slice(0, 420);
  const medio = sourceMatch ? sourceMatch[1].replace(/<!\[CDATA\[|\]\]>/g, '').trim() : fuente.medio;
  const fechaPub = pubDateMatch ? pubDateMatch[1].replace(/<!\[CDATA\[|\]\]>/g, '').trim() : '';
  const antiguedad = calcularAntiguedadNoticia(fechaPub);
@@ -2278,7 +2342,7 @@ async function leerUnFeedRss(fuente) {
 async function ejecutarBarridoFrescoRadar() {
  const resultados = [];
  const linksVistos = new Set();
- const tamLote = 28;
+ const tamLote = 16;
 
  for (let i = 0; i < FUENTES_RSS_RADAR.length; i += tamLote) {
  const lote = FUENTES_RSS_RADAR.slice(i, i + tamLote);
@@ -2511,7 +2575,7 @@ async function descargarYValidarImagen(url, timeoutMs = 6000, tituloDescriptivo 
  const contentType = (resp.headers.get('content-type') || 'image/jpeg').split(';')[0].trim();
  if (!contentType.startsWith('image/') || contentType.includes('svg') || contentType.includes('gif')) return null;
  const buffer = Buffer.from(await resp.arrayBuffer());
- if (buffer.length < minBytes || buffer.length > 12 * 1024 * 1024) return null;
+ if (buffer.length < minBytes || buffer.length > 4.5 * 1024 * 1024) return null;
 
  const dims = obtenerDimensionesBuffer(buffer);
  if (!dims || dims.width < minWidth || dims.height < minHeight) {
@@ -2615,9 +2679,16 @@ async function obtenerCandidatasFotoWeb(consulta, urlsExcluidas = []) {
  } catch (e) {}
  }
 
- const descargadas = await Promise.all(
- itemsEncontrados.slice(0, 6).map(it => descargarYValidarImagen(it.url, 5500, it.desc, true))
+ const lote1 = await Promise.all(
+ itemsEncontrados.slice(0, 3).map(it => descargarYValidarImagen(it.url, 5500, it.desc, true))
  );
+ let descargadas = lote1.filter(Boolean);
+ if (descargadas.length < 2 && itemsEncontrados.length > 3) {
+ const lote2 = await Promise.all(
+ itemsEncontrados.slice(3, 5).map(it => descargarYValidarImagen(it.url, 5500, it.desc, true))
+ );
+ descargadas = [...descargadas, ...lote2.filter(Boolean)];
+ }
  return descargadas
  .filter(Boolean)
  .sort((a, b) => (b.scoreCalidad || 0) - (a.scoreCalidad || 0));
@@ -2873,7 +2944,7 @@ async function estamparMarcaDeAguaFoto(fotoUrl, textoCredito = 'EXCLUSIVO') {
  const page = await browser.newPage();
 
  try {
- await page.setViewport({ width: 1080, height: 1080, deviceScaleFactor: 2 });
+ await page.setViewport({ width: 1080, height: 1080, deviceScaleFactor: 1.5 });
  const creditoLimpio = escaparHtml(limpiarEmojis(textoCredito || 'EXCLUSIVO').toUpperCase());
 
  const htmlMarca = `<!DOCTYPE html><html><head><style>
@@ -2897,6 +2968,7 @@ async function estamparMarcaDeAguaFoto(fotoUrl, textoCredito = 'EXCLUSIVO') {
  return await el.screenshot({ type: 'png' });
  } finally {
  try { await page.close(); } catch (e) {}
+ programarCierreBrowserInactivo(20000);
  }
 }
 
@@ -2947,7 +3019,7 @@ async function renderizarFlyer({
  const page = await browser.newPage();
 
  try {
- await page.setViewport({ width: 1080, height: alto, deviceScaleFactor: 2 });
+ await page.setViewport({ width: 1080, height: alto, deviceScaleFactor: 1.5 });
 
  const catLimpia = limpiarEmojis(categoria || 'ACTUALIDAD / NOTICIAS').toUpperCase();
  const { titulo: titLimpio, destacar: desLimpio } = asegurarDestacadoEnTitulo(titulo || 'COBERTURA DE EL REGISTRO SUR', destacar);
@@ -2995,6 +3067,7 @@ async function renderizarFlyer({
  return await canvasElement.screenshot({ type: 'png' });
  } finally {
  try { await page.close(); } catch (e) {}
+ programarCierreBrowserInactivo(20000);
  }
 }
 
@@ -3003,7 +3076,7 @@ async function renderizarMarcoReelTransparente({ categoria = 'ACTUALIDAD / VIRAL
  const page = await browser.newPage();
 
  try {
- await page.setViewport({ width: 1080, height: 1920, deviceScaleFactor: 2 });
+ await page.setViewport({ width: 1080, height: 1920, deviceScaleFactor: 1.5 });
  const catLimpia = escaparHtml(limpiarEmojis(categoria || 'ACTUALIDAD / VIRAL').toUpperCase());
  const td = asegurarDestacadoEnTitulo(titulo || 'COBERTURA DE EL REGISTRO SUR', destacar);
  const acento = esUrgente ? '#ff3b3b' : '#00c9ff';
@@ -3044,6 +3117,7 @@ async function renderizarMarcoReelTransparente({ categoria = 'ACTUALIDAD / VIRAL
  return await el.screenshot({ type: 'png', omitBackground: true });
  } finally {
  try { await page.close(); } catch (e) {}
+ programarCierreBrowserInactivo(20000);
  }
 }
 
@@ -3505,6 +3579,7 @@ async function asegurarBorradorActivo() {
  if (ultimoEstado && ultimoEstado.titulo) return true;
  if (colaBorradores.length > 0) {
  ultimoEstado = colaBorradores.shift();
+ await regenerarBufferDeEstadoSiFalta(ultimoEstado);
  return Boolean(ultimoEstado && ultimoEstado.titulo);
  }
  const radarAuto = await generarDatosRadar(true);
@@ -4073,13 +4148,13 @@ async function manejarPedidoGenerar(req, res) {
  `• Fuentes: ${FUENTES_RSS_RADAR.length - enCuarentena}/${FUENTES_RSS_RADAR.length} activas (${enCuarentena} en cuarentena) + 14 radares redes\n` +
  `• Avisos automáticos: cada ${configSistema.intervaloAvisoMinutos} min (1h 30m)\n` +
  `• Borrador activo: ${ultimoEstado.titulo || 'Ninguno'}\n` +
- `• Bocetos recordados por botón: ${registroBorradoresPorId.size}\n` +
+ `• Bocetos recordados por botón: ${registroBorradoresPorId.size}/${MAX_BORRADORES_HISTORIAL}\n` +
  `• En cola programada (+2h): ${colaPublicacion.length} noticias\n` +
  `• Llamadas IA hoy: ${estadisticasDia.groqLlamadas}\n` +
  `• Llamadas a Serper hoy: ${estadisticasDia.serperLlamadas} (Ahorradas por caché 24h: ${estadisticasDia.serperCacheHits})\n` +
  `• Placas 2K generadas hoy: ${estadisticasDia.placasRenderizadas}\n` +
  `• Publicadas hoy: ${estadisticasDia.publicadasHoy}\n` +
- `• Memoria RAM en Render: ${memMb} MB`;
+ `• Memoria RAM en Render: ${memMb} / 512 MB`;
  await enviarMensajeTelegram(txtEstado);
  return res.json({ ok: true, descartado: true, imagen_base64: '' });
  }
@@ -4133,6 +4208,7 @@ async function manejarPedidoGenerar(req, res) {
  if (ultimoEstado.ultimo_message_id) await borrarMensajeTelegram(ultimoEstado.ultimo_message_id);
  if (colaBorradores.length > 0) {
  ultimoEstado = colaBorradores.shift();
+ await regenerarBufferDeEstadoSiFalta(ultimoEstado);
  persistirEstadoEnDisco(ultimoEstado);
  await enviarMensajeTelegram(`🗑️ Descartado: "${descartadoTitulo}".\n↩️ Recuperado borrador anterior en cola: "${ultimoEstado.titulo}".`);
  } else {

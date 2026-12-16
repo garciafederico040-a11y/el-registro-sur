@@ -549,6 +549,9 @@
       ctx.restore();
     }
 
+    const _sharedLayerCanvas = document.createElement('canvas');
+    const _sharedOffCanvas = document.createElement('canvas');
+
     function dibujarFotoBase(img, d, maxH) {
       if (!img) return;
       const wImg = img.naturalWidth || img.width;
@@ -559,105 +562,114 @@
       // Calibración de nitidez, contraste y viveza para evitar fotos lavadas o apagadas
       const filtroFoto = 'contrast(1.07) saturate(1.13) brightness(1.04)';
 
-      // Capa offscreen para difuminar suavemente el borde inferior sin cortes bruscos
-      const layerCanvas = document.createElement('canvas');
+      // Reutiliza un único canvas offscreen y libera su buffer al terminar para ahorrar RAM
+      const layerCanvas = _sharedLayerCanvas;
       layerCanvas.width = 1080 * DPR;
       layerCanvas.height = d.H * DPR;
       const layerCtx = layerCanvas.getContext('2d');
       layerCtx.setTransform(DPR, 0, 0, DPR, 0, 0);
+      layerCtx.clearRect(0, 0, 1080, d.H);
       layerCtx.imageSmoothingEnabled = true;
       layerCtx.imageSmoothingQuality = 'high';
 
       let bottomEdgeY = maxH;
 
-      if (d.fillMode === 'smart') {
-        layerCtx.save();
-        layerCtx.filter = 'blur(32px) brightness(0.68) saturate(1.18)';
-        const bgScale = Math.max(1080 / wImg, (maxH + 60) / hImg) * 1.15;
-        const bw = wImg * bgScale;
-        const bh = hImg * bgScale;
-        layerCtx.drawImage(img, (1080 - bw) / 2, (maxH + 20 - bh) / 2, bw, bh);
-        layerCtx.restore();
+      try {
+        if (d.fillMode === 'smart') {
+          layerCtx.save();
+          layerCtx.filter = 'blur(32px) brightness(0.68) saturate(1.18)';
+          const bgScale = Math.max(1080 / wImg, (maxH + 60) / hImg) * 1.15;
+          const bw = wImg * bgScale;
+          const bh = hImg * bgScale;
+          layerCtx.drawImage(img, (1080 - bw) / 2, (maxH + 20 - bh) / 2, bw, bh);
+          layerCtx.restore();
 
-        const offCanvas = document.createElement('canvas');
-        offCanvas.width = 1080 * DPR;
-        offCanvas.height = d.H * DPR;
-        const offCtx = offCanvas.getContext('2d');
-        offCtx.setTransform(DPR, 0, 0, DPR, 0, 0);
-        offCtx.imageSmoothingEnabled = true;
-        offCtx.imageSmoothingQuality = 'high';
-        offCtx.filter = filtroFoto;
+          const offCanvas = _sharedOffCanvas;
+          offCanvas.width = 1080 * DPR;
+          offCanvas.height = d.H * DPR;
+          const offCtx = offCanvas.getContext('2d');
+          offCtx.setTransform(DPR, 0, 0, DPR, 0, 0);
+          offCtx.clearRect(0, 0, 1080, d.H);
+          offCtx.imageSmoothingEnabled = true;
+          offCtx.imageSmoothingQuality = 'high';
+          offCtx.filter = filtroFoto;
 
-        let drawHeight = maxH * d.zoom;
-        let drawWidth = drawHeight * aspect;
-        const offsetX = (1080 - drawWidth) / 2;
-        offCtx.drawImage(img, offsetX, d.offsetY, drawWidth, drawHeight);
+          let drawHeight = maxH * d.zoom;
+          let drawWidth = drawHeight * aspect;
+          const offsetX = (1080 - drawWidth) / 2;
+          offCtx.drawImage(img, offsetX, d.offsetY, drawWidth, drawHeight);
 
-        if (offsetX > 5) {
-          offCtx.filter = 'none';
-          offCtx.globalCompositeOperation = 'destination-in';
-          const feather = Math.min(75, drawWidth * 0.12);
-          const maskGrad = offCtx.createLinearGradient(offsetX, 0, offsetX + drawWidth, 0);
-          maskGrad.addColorStop(0, 'rgba(0,0,0,0)');
-          maskGrad.addColorStop(feather / drawWidth, 'rgba(0,0,0,1)');
-          maskGrad.addColorStop(1 - (feather / drawWidth), 'rgba(0,0,0,1)');
-          maskGrad.addColorStop(1, 'rgba(0,0,0,0)');
-          offCtx.fillStyle = maskGrad;
-          offCtx.fillRect(0, 0, 1080, d.H);
+          if (offsetX > 5) {
+            offCtx.filter = 'none';
+            offCtx.globalCompositeOperation = 'destination-in';
+            const feather = Math.min(75, drawWidth * 0.12);
+            const maskGrad = offCtx.createLinearGradient(offsetX, 0, offsetX + drawWidth, 0);
+            maskGrad.addColorStop(0, 'rgba(0,0,0,0)');
+            maskGrad.addColorStop(feather / drawWidth, 'rgba(0,0,0,1)');
+            maskGrad.addColorStop(1 - (feather / drawWidth), 'rgba(0,0,0,1)');
+            maskGrad.addColorStop(1, 'rgba(0,0,0,0)');
+            offCtx.fillStyle = maskGrad;
+            offCtx.fillRect(0, 0, 1080, d.H);
+          }
+          layerCtx.drawImage(offCanvas, 0, 0, 1080, d.H);
+          offCanvas.width = 0;
+          offCanvas.height = 0;
+          bottomEdgeY = Math.min(d.H, Math.max(maxH, d.offsetY + drawHeight));
+        } else {
+          layerCtx.save();
+          layerCtx.filter = filtroFoto;
+
+          // Si hay logo ajeno en una esquina, aplica zoom sutil de 1.12x anclado al lado opuesto
+          const zoomExtraLogo = (d.logoEsquina && d.logoEsquina !== 'ninguno') ? 1.12 : 1.0;
+          const zTotal = d.zoom * zoomExtraLogo;
+
+          let drawWidth = 1080 * zTotal;
+          let drawHeight = (1080 / aspect) * zTotal;
+          if (drawHeight < maxH * zTotal) {
+            drawHeight = maxH * zTotal;
+            drawWidth = (maxH * aspect) * zTotal;
+          }
+
+          let offsetX = (1080 - drawWidth) / 2;
+          if (d.logoEsquina === 'arriba_izquierda' || d.logoEsquina === 'abajo_izquierda') offsetX = 1080 - drawWidth;
+          if (d.logoEsquina === 'arriba_derecha' || d.logoEsquina === 'abajo_derecha') offsetX = 0;
+
+          // Foco vertical inteligente para nunca cortar cabezas
+          const focoPct = parseFloat(String(d.focoVertical || '18%').replace('%', '')) || 18;
+          const sobranteY = Math.max(0, drawHeight - maxH);
+          let autoOffsetY = -Math.round(sobranteY * (focoPct / 100));
+          if (d.logoEsquina === 'arriba_izquierda' || d.logoEsquina === 'arriba_derecha') {
+            autoOffsetY = Math.min(autoOffsetY, -Math.round(sobranteY * 0.45));
+          }
+
+          const finalY = autoOffsetY + d.offsetY;
+          layerCtx.drawImage(img, offsetX, finalY, drawWidth, drawHeight);
+          layerCtx.restore();
+          bottomEdgeY = Math.min(d.H, finalY + drawHeight);
         }
-        layerCtx.drawImage(offCanvas, 0, 0, 1080, d.H);
-        bottomEdgeY = Math.min(d.H, Math.max(maxH, d.offsetY + drawHeight));
-      } else {
-        layerCtx.save();
-        layerCtx.filter = filtroFoto;
 
-        // Si hay logo ajeno en una esquina, aplica zoom sutil de 1.12x anclado al lado opuesto
-        const zoomExtraLogo = (d.logoEsquina && d.logoEsquina !== 'ninguno') ? 1.12 : 1.0;
-        const zTotal = d.zoom * zoomExtraLogo;
-
-        let drawWidth = 1080 * zTotal;
-        let drawHeight = (1080 / aspect) * zTotal;
-        if (drawHeight < maxH * zTotal) {
-          drawHeight = maxH * zTotal;
-          drawWidth = (maxH * aspect) * zTotal;
+        // Máscara alfa inferior de difuminado progresivo (elimina por completo la línea de corte horizontal)
+        const fadeZone = d.esHistoria ? 320 : 250;
+        const fadeStart = Math.max(0, bottomEdgeY - fadeZone);
+        if (bottomEdgeY > fadeStart + 10) {
+          layerCtx.save();
+          layerCtx.globalCompositeOperation = 'destination-in';
+          const alphaGrad = layerCtx.createLinearGradient(0, fadeStart, 0, bottomEdgeY);
+          alphaGrad.addColorStop(0, 'rgba(0, 0, 0, 1)');
+          alphaGrad.addColorStop(0.28, 'rgba(0, 0, 0, 0.88)');
+          alphaGrad.addColorStop(0.58, 'rgba(0, 0, 0, 0.52)');
+          alphaGrad.addColorStop(0.82, 'rgba(0, 0, 0, 0.16)');
+          alphaGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+          layerCtx.fillStyle = alphaGrad;
+          layerCtx.fillRect(0, 0, 1080, d.H);
+          layerCtx.restore();
         }
 
-        let offsetX = (1080 - drawWidth) / 2;
-        if (d.logoEsquina === 'arriba_izquierda' || d.logoEsquina === 'abajo_izquierda') offsetX = 1080 - drawWidth;
-        if (d.logoEsquina === 'arriba_derecha' || d.logoEsquina === 'abajo_derecha') offsetX = 0;
-
-        // Foco vertical inteligente para nunca cortar cabezas
-        const focoPct = parseFloat(String(d.focoVertical || '18%').replace('%', '')) || 18;
-        const sobranteY = Math.max(0, drawHeight - maxH);
-        let autoOffsetY = -Math.round(sobranteY * (focoPct / 100));
-        if (d.logoEsquina === 'arriba_izquierda' || d.logoEsquina === 'arriba_derecha') {
-          autoOffsetY = Math.min(autoOffsetY, -Math.round(sobranteY * 0.45));
-        }
-
-        const finalY = autoOffsetY + d.offsetY;
-        layerCtx.drawImage(img, offsetX, finalY, drawWidth, drawHeight);
-        layerCtx.restore();
-        bottomEdgeY = Math.min(d.H, finalY + drawHeight);
+        ctx.drawImage(layerCanvas, 0, 0, 1080, d.H);
+      } finally {
+        layerCanvas.width = 0;
+        layerCanvas.height = 0;
       }
-
-      // Máscara alfa inferior de difuminado progresivo (elimina por completo la línea de corte horizontal)
-      const fadeZone = d.esHistoria ? 320 : 250;
-      const fadeStart = Math.max(0, bottomEdgeY - fadeZone);
-      if (bottomEdgeY > fadeStart + 10) {
-        layerCtx.save();
-        layerCtx.globalCompositeOperation = 'destination-in';
-        const alphaGrad = layerCtx.createLinearGradient(0, fadeStart, 0, bottomEdgeY);
-        alphaGrad.addColorStop(0, 'rgba(0, 0, 0, 1)');
-        alphaGrad.addColorStop(0.28, 'rgba(0, 0, 0, 0.88)');
-        alphaGrad.addColorStop(0.58, 'rgba(0, 0, 0, 0.52)');
-        alphaGrad.addColorStop(0.82, 'rgba(0, 0, 0, 0.16)');
-        alphaGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
-        layerCtx.fillStyle = alphaGrad;
-        layerCtx.fillRect(0, 0, 1080, d.H);
-        layerCtx.restore();
-      }
-
-      ctx.drawImage(layerCanvas, 0, 0, 1080, d.H);
     }
 
     function dibujarPastillaCategoria(texto, x, y, fondo, colorTexto, acentoBorde) {
