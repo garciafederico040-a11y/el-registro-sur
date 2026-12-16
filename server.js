@@ -1712,7 +1712,6 @@ async function llamarClaudeEditorial(systemPrompt, userMessage, fallbackMessages
  const resp = await anthropicCliente.messages.create({
  model: modeloC,
  max_tokens: 2200,
- temperature: 0.25,
  system: systemPrompt,
  messages: [{ role: 'user', content: userMessage }]
  });
@@ -1825,7 +1824,6 @@ Devolvé SOLO este JSON:
  const respClaudeVis = await anthropicCliente.messages.create({
  model: 'claude-sonnet-5-5',
  max_tokens: 450,
- temperature: 0.1,
  messages: [{
  role: 'user',
  content: [
