@@ -287,12 +287,15 @@ let configSistema = {
 
 let estadisticasDia = {
  fecha: '',
+ claudeLlamadas: 0,
  groqLlamadas: 0,
  serperLlamadas: 0,
  serperCacheHits: 0,
  placasRenderizadas: 0,
  publicadasHoy: 0
 };
+let ultimoErrorClaude = '';
+let ultimoExitoClaudeHora = '';
 
 let ultimasTopCandidatas = [];
 const noticiasEnviadasRadar = new Set();
@@ -445,6 +448,7 @@ function verificarReinicioEstadisticasDia() {
  if (estadisticasDia.fecha !== hoy) {
  estadisticasDia = {
  fecha: hoy,
+ claudeLlamadas: 0,
  groqLlamadas: 0,
  serperLlamadas: 0,
  serperCacheHits: 0,
@@ -1523,11 +1527,39 @@ function limpiarBajadaPeriodistica(bajada) {
  return baj;
 }
 
-function normalizarCategoriaPeriodistica(categoria, textoOriginal = '', esEspectaculos = false) {
- if (esEspectaculos || esTemaFarandula(`${categoria} ${textoOriginal}`)) {
+const REGEX_TEMA_DEPORTES = /\b(f[úu]tbol|mundial|fifa|conmebol|uefa|eliminatorias|cupos?\s+sudamericanos?|selecci[óo]n\s+argentina|scaloni|messi|boca\s*juniors|boca\b|river\s*plate|river\b|copa\s+libertadores|copa\s+sudamericana|copa\s+am[ée]rica|liga\s+profesional|afa\b|chiqui\s+tapia|colapinto|f[óo]rmula\s*1|f1\b|tenis|boxeo|los\s+pumas|racing|independiente|san\s+lorenzo|hurac[áa]n|v[ée]lez|talleres|belgrano|supercl[áa]sico|gol|goles|director\s+t[ée]cnico|entrenador|dt\b|arquero|delantero|cancha|estadio|bombonera|monumental|juegos\s+ol[íi]mpicos)\b/i;
+
+function esNoticiaDeportes(texto = '') {
+ return REGEX_TEMA_DEPORTES.test(String(texto || ''));
+}
+
+function esNoticiaRealmenteUrgente(texto = '') {
+ const t = String(texto || '');
+ if (esTemaFarandula(t) || esNoticiaDeportes(t)) return false;
+ // Solo emergencias reales, crisis graves, cortes críticos, alertas climáticas o medidas económicas/institucionales de alto impacto
+ return /\b(corte\s+total|ruta\s+cortada|vuelco|choque\s+fatal|explosi[óo]n|incendio|terremoto|sismo|tsunami|alerta\s+(?:roja|naranja|meteorol[óo]gica)|temporal|evacuados|corte\s+de\s+(?:agua|luz|gas)|sin\s+(?:agua|luz|gas)|paro\s+(?:general|total)|atentado|tiroteo|homicidio|femicidio|muri[óo]|falleci[óo]|renunci[óo]|destituy|detuvieron|allanamiento|devaluaci[óo]n|cepo|emergencia)\b/i.test(t);
+}
+
+function normalizarCategoriaPeriodistica(categoria, textoOriginal = '', esEspectaculos = false, permitirUrgente = false) {
+ const combinado = `${categoria} ${textoOriginal}`;
+ if (esEspectaculos || esTemaFarandula(combinado)) {
  return 'ESPECTÁCULOS / TV';
  }
+
  let cat = limpiarEmojis(categoria).toUpperCase();
+ // Nunca permitir que la IA invente URGENTE / si no fue pedido o no es emergencia real
+ if (!permitirUrgente && !esNoticiaRealmenteUrgente(combinado)) {
+ cat = cat.replace(/^URGENTE\s*\/\s*/i, '');
+ }
+
+ if (esNoticiaDeportes(combinado)) {
+ if (/mundial|fifa|conmebol|eliminatorias|cupos/i.test(combinado)) return 'DEPORTES / MUNDIAL';
+ if (/selecci[óo]n|scaloni|messi|copa\s+am[ée]rica/i.test(combinado)) return 'DEPORTES / SELECCIÓN';
+ if (/colapinto|f[óo]rmula\s*1|f1\b|tc\b|turismo\s+carretera|carburando/i.test(combinado)) return 'DEPORTES / AUTOMOVILISMO';
+ if (/boca|river|liga|libertadores|sudamericana|afa|f[úu]tbol/i.test(combinado)) return 'DEPORTES / FÚTBOL';
+ return 'DEPORTES / ACTUALIDAD';
+ }
+
  const mencionaLocalEnFuente = /caleta olivia|santa cruz|claudio vidal|ruta 3|ram[óo]n santos|pico truncado|las heras|r[íi]o gallegos|gorosito|chimen aike|distrigas|spse/i.test(textoOriginal);
  if (!mencionaLocalEnFuente && cat.startsWith('CALETA OLIVIA')) {
  cat = cat.replace(/^CALETA OLIVIA\s*\/\s*/i, 'NACIÓN / ');
@@ -1674,15 +1706,24 @@ async function llamarGroqChat(messages) {
 async function llamarClaudeEditorial(systemPrompt, userMessage, fallbackMessages) {
  verificarReinicioEstadisticasDia();
  if (anthropicCliente) {
+ const modelosClaude = ['claude-sonnet-4-20250514', 'claude-haiku-4-5-20251001'];
+ for (const modeloC of modelosClaude) {
  try {
  const resp = await anthropicCliente.messages.create({
- model: 'claude-sonnet-4-20250514',
+ model: modeloC,
  max_tokens: 2200,
  temperature: 0.25,
  system: systemPrompt,
  messages: [{ role: 'user', content: userMessage }]
  });
- estadisticasDia.groqLlamadas++;
+ estadisticasDia.claudeLlamadas++;
+ ultimoErrorClaude = '';
+ ultimoExitoClaudeHora = new Date().toLocaleTimeString('es-AR', {
+ timeZone: 'America/Argentina/Rio_Gallegos',
+ hour: '2-digit',
+ minute: '2-digit',
+ hour12: false
+ }) + ' hs';
  const txt = resp.content
  .filter(b => b.type === 'text')
  .map(b => b.text)
@@ -1690,7 +1731,14 @@ async function llamarClaudeEditorial(systemPrompt, userMessage, fallbackMessages
  .trim();
  return parsearJsonSeguro(txt);
  } catch (errClaude) {
- console.error('Aviso Claude, usando respaldo Groq:', errClaude.message);
+ const status = errClaude?.status ? `HTTP ${errClaude.status} - ` : '';
+ ultimoErrorClaude = `${status}${errClaude?.message || 'Error desconocido'}`.slice(0, 220);
+ console.error(`Aviso Claude (${modeloC}), intentando siguiente/respaldo Groq:`, ultimoErrorClaude);
+ // Si es error de autenticación (401) o falta de saldo (400 credit), no reintentar otro modelo Claude
+ if (errClaude?.status === 401 || /credit|balance|billing|authentication|invalid x-api-key/i.test(ultimoErrorClaude)) {
+ break;
+ }
+ }
  }
  }
  return await llamarGroqChat(fallbackMessages);
@@ -1786,7 +1834,8 @@ Devolvé SOLO este JSON:
  ]
  }]
  });
- estadisticasDia.groqLlamadas++;
+ estadisticasDia.claudeLlamadas++;
+ ultimoErrorClaude = '';
  const rawText = respClaudeVis.content
  .filter(b => b.type === 'text')
  .map(b => b.text)
@@ -2785,6 +2834,8 @@ REGLA CRÍTICA 2 — PROHIBIDO CITAR OTROS MEDIOS ("CERO COPIONES") Y SIGLAS DE 
 - JAMÁS menciones en el título, bajada, copy ni hashtags el nombre del diario o programa de donde salió la noticia.
 - Siglas oficiales: IDUV es SIEMPRE "Instituto de Desarrollo Urbano y Vivienda", SPSE es "Servicios Públicos Sociedad del Estado", CSS es "Caja de Servicios Sociales".
 - Si la noticia trata sobre farándula o espectáculos, la "categoria" DEBE ser exactamente "ESPECTÁCULOS / TV".
+- Si la noticia trata sobre fútbol, Mundial, FIFA, CONMEBOL, Selección, Boca, River, automovilismo o deportes, la "categoria" DEBE empezar con "DEPORTES / " (ej: "DEPORTES / MUNDIAL", "DEPORTES / FÚTBOL", "DEPORTES / SELECCIÓN"). JAMÁS pongas "NACIÓN" ni "URGENTE" en noticias deportivas.
+- JAMÁS escribas la palabra "URGENTE" en "categoria" salvo catástrofes, cortes totales de ruta/servicios, alertas meteorológicas graves o crisis institucionales extremas.
 
 REGLA CRÍTICA 3 — CAZADOR DE CLICKBAIT + TRIPLE BORRADOR:
 - En "titulo" (5 a 8 palabras en MAYÚSCULAS SIN EMOJIS): Titular directo con verbo activo o declaración textual clara.
@@ -3285,9 +3336,11 @@ async function armarNoticiaDesdeCandidata(elegida, exigirFotoReal = false, forza
 
  if (noticiaIA.descartar) return null;
 
- const esFarandula = elegida.categoriaOrigen === 'espectaculos' || esTemaFarandula(`${elegida.titulo} ${noticiaIA.titulo} ${noticiaIA.bajada}`);
- const urgenteReal = esFarandula ? false : forzarUrgente;
- const catBase = normalizarCategoriaPeriodistica(noticiaIA.categoria, `${textoCompleto} ${noticiaIA.titulo}`, esFarandula);
+ const textoCheck = `${elegida.titulo} ${noticiaIA.titulo} ${noticiaIA.bajada}`;
+ const esFarandula = elegida.categoriaOrigen === 'espectaculos' || esTemaFarandula(textoCheck);
+ const esDeporte = elegida.categoriaOrigen === 'deportes' || esNoticiaDeportes(textoCheck);
+ const urgenteReal = (!esFarandula && !esDeporte && forzarUrgente && esNoticiaRealmenteUrgente(textoCheck));
+ const catBase = normalizarCategoriaPeriodistica(noticiaIA.categoria, `${textoCompleto} ${noticiaIA.titulo}`, esFarandula, urgenteReal);
  const catFinal = urgenteReal && !catBase.includes('URGENTE')
  ? `URGENTE / ${catBase.split('/')[0].trim()}`
  : catBase;
@@ -3547,8 +3600,10 @@ async function generarDatosRadar(forzar = false) {
  ultimasTopCandidatas = ordenadas.slice(0, 10);
 
  for (const elegida of ordenadas.slice(0, 6)) {
- const farandula = elegida.categoriaOrigen === 'espectaculos' || esTemaFarandula(`${elegida.titulo} ${elegida.bajadaRss}`);
- const esUrgentePorConsenso = !farandula && (elegida.consensoMedios || 1) >= 3 && elegida.antiguedadMinutos <= 45;
+ const txtCand = `${elegida.titulo} ${elegida.bajadaRss}`;
+ const farandula = elegida.categoriaOrigen === 'espectaculos' || esTemaFarandula(txtCand);
+ const deporte = elegida.categoriaOrigen === 'deportes' || esNoticiaDeportes(txtCand);
+ const esUrgentePorConsenso = !farandula && !deporte && (elegida.consensoMedios || 1) >= 3 && elegida.antiguedadMinutos <= 45 && esNoticiaRealmenteUrgente(txtCand);
  const resultado = await armarNoticiaDesdeCandidata(elegida, true, esUrgentePorConsenso);
  if (resultado) {
  if (esNoticiaDeBoca(`${elegida.titulo} ${resultado.noticiaIA.titulo}`)) {
@@ -4142,20 +4197,48 @@ async function manejarPedidoGenerar(req, res) {
  verificarReinicioEstadisticasDia();
  const memMb = Math.round(process.memoryUsage().rss / 1024 / 1024);
  const enCuarentena = Array.from(saludFuentesRss.values()).filter(v => v.cuarentenaHasta && Date.now() < v.cuarentenaHasta).length;
- const txtEstado = `📊 TABLERO DE CONTROL (EL REGISTRO SUR v16.0 + CLAUDE):\n\n` +
- `• Motor IA: ${anthropicCliente ? 'Claude Activo + Groq Respaldo' : 'Groq Activo (Claude listo para clave)'}\n` +
+ const prefijoKey = ANTHROPIC_API_KEY_ENV ? `${ANTHROPIC_API_KEY_ENV.slice(0, 10)}...` : 'NO CONFIGURADA';
+ const estadoClaudeTxt = !anthropicCliente
+ ? '❌ Sin ANTHROPIC_API_KEY en Render (usando solo Groq)'
+ : (ultimoErrorClaude
+ ? `⚠️ Key (${prefijoKey}) con error → ${ultimoErrorClaude}`
+ : `✅ Claude Activo (${prefijoKey})${ultimoExitoClaudeHora ? ' • Último uso ' + ultimoExitoClaudeHora : ''}`);
+ const txtEstado = `📊 TABLERO DE CONTROL (EL REGISTRO SUR v16.1 + CLAUDE):\n\n` +
+ `• Motor Claude: ${estadoClaudeTxt}\n` +
  `• Persistencia nube: ${SUPABASE_URL_ENV ? 'Supabase Activo (sobrevive reinicios)' : 'Solo /tmp local'}\n` +
  `• Fuentes: ${FUENTES_RSS_RADAR.length - enCuarentena}/${FUENTES_RSS_RADAR.length} activas (${enCuarentena} en cuarentena) + 14 radares redes\n` +
  `• Avisos automáticos: cada ${configSistema.intervaloAvisoMinutos} min (1h 30m)\n` +
  `• Borrador activo: ${ultimoEstado.titulo || 'Ninguno'}\n` +
  `• Bocetos recordados por botón: ${registroBorradoresPorId.size}/${MAX_BORRADORES_HISTORIAL}\n` +
  `• En cola programada (+2h): ${colaPublicacion.length} noticias\n` +
- `• Llamadas IA hoy: ${estadisticasDia.groqLlamadas}\n` +
+ `• Llamadas Claude hoy: ${estadisticasDia.claudeLlamadas} | Respaldo Groq hoy: ${estadisticasDia.groqLlamadas}\n` +
  `• Llamadas a Serper hoy: ${estadisticasDia.serperLlamadas} (Ahorradas por caché 24h: ${estadisticasDia.serperCacheHits})\n` +
  `• Placas 2K generadas hoy: ${estadisticasDia.placasRenderizadas}\n` +
  `• Publicadas hoy: ${estadisticasDia.publicadasHoy}\n` +
  `• Memoria RAM en Render: ${memMb} / 512 MB`;
  await enviarMensajeTelegram(txtEstado);
+ return res.json({ ok: true, descartado: true, imagen_base64: '' });
+ }
+
+ if (comando === 'claude') {
+ if (!anthropicCliente) {
+ await enviarMensajeTelegram('❌ Render NO tiene cargada la variable ANTHROPIC_API_KEY (o quedó vacía). Revisá Render → Environment → ANTHROPIC_API_KEY.');
+ return res.json({ ok: true, descartado: true, imagen_base64: '' });
+ }
+ try {
+ const testResp = await anthropicCliente.messages.create({
+ model: 'claude-sonnet-4-20250514',
+ max_tokens: 40,
+ messages: [{ role: 'user', content: 'Respondé solo: OK CLAUDE ACTIVO' }]
+ });
+ estadisticasDia.claudeLlamadas++;
+ ultimoErrorClaude = '';
+ const respuestaTxt = testResp.content.filter(b => b.type === 'text').map(b => b.text).join(' ').trim();
+ await enviarMensajeTelegram(`✅ CONEXIÓN CON CLAUDE EXITOSA:\n• Clave: ${ANTHROPIC_API_KEY_ENV.slice(0, 12)}...\n• Modelo: claude-sonnet-4-20250514\n• Respuesta: "${respuestaTxt}"\n• Tokens usados en prueba: ${testResp.usage?.input_tokens || 0} in / ${testResp.usage?.output_tokens || 0} out`);
+ } catch (eTest) {
+ ultimoErrorClaude = `HTTP ${eTest?.status || '?'} - ${eTest?.message || eTest}`;
+ await enviarMensajeTelegram(`❌ CLAUDE FALLÓ AL CONECTAR:\n${ultimoErrorClaude}\n\n💡 Revisá en console.anthropic.com que la API key pertenezca al Workspace donde cargaste los $10 USD.`);
+ }
  return res.json({ ok: true, descartado: true, imagen_base64: '' });
  }
 
