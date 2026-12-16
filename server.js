@@ -280,7 +280,7 @@ let configSistema = {
  makeWebhookUrl: (process.env.MAKE_WEBHOOK_URL || '').trim(),
  webPortalWebhookUrl: (process.env.WEB_PORTAL_WEBHOOK_URL || '').trim(),
  modoDirectoTelegram: false,
- intervaloAvisoMinutos: Math.max(15, parseInt(process.env.INTERVALO_AVISO_MINUTOS || '90', 10) || 90),
+ intervaloAvisoMinutos: Math.max(15, parseInt(process.env.INTERVALO_AVISO_MINUTOS || '120', 10) || 120),
  ultimoAvisoAutomaticoMs: 0,
  ultimoAvisoBocaMs: 0
 };
@@ -1703,8 +1703,11 @@ async function llamarGroqChat(messages) {
  }
 }
 
-async function llamarClaudeEditorial(systemPrompt, userMessage, fallbackMessages) {
+async function llamarClaudeEditorial(systemPrompt, userMessage, fallbackMessages, permitirClaude = true) {
  verificarReinicioEstadisticasDia();
+ if (!permitirClaude) {
+ return await llamarGroqChat(fallbackMessages);
+ }
  if (anthropicCliente) {
  const modelosClaude = ['claude-sonnet-5-5', 'claude-haiku-5-5'];
  for (const modeloC of modelosClaude) {
@@ -1783,7 +1786,7 @@ function obtenerDimensionesBuffer(buffer) {
  return null;
 }
 
-async function auditarFotoConVisionIA(dataUrl, titulo, bajada, categoria = '', tituloDescriptivoFoto = '') {
+async function auditarFotoConVisionIA(dataUrl, titulo, bajada, categoria = '', tituloDescriptivoFoto = '', usarClaudeVision = false) {
  verificarReinicioEstadisticasDia();
  const ahora = new Date();
  const anioActual = ahora.getFullYear();
@@ -1817,7 +1820,7 @@ Devolvé SOLO este JSON:
  "busqueda_corregida": "Nombre propio actual exacto del protagonista + lugar + ${anioActual}"
 }`;
 
- if (anthropicCliente && dataUrl.startsWith('data:image/')) {
+ if (usarClaudeVision && anthropicCliente && dataUrl.startsWith('data:image/')) {
  try {
  const matchMime = dataUrl.match(/^data:(image\/(?:jpeg|png|webp|gif));base64,([\s\S]+)$/);
  if (matchMime && matchMime[2].length < 6500000) {
@@ -2805,7 +2808,7 @@ async function auditarYResolverImagen({
  return { urlFinal: urlIa, urlOriginal: urlIa, focoVertical: '20%', logoEsquina: 'ninguno', fuenteAuto: 'EL REGISTRO SUR', esFotoRealVerificada: false };
 }
 
-async function procesarNoticiaConIA(textoCrudo, contextoWeb = '', esEdicion = false) {
+async function procesarNoticiaConIA(textoCrudo, contextoWeb = '', esEdicion = false, usarClaude = true) {
  const textoRecortado = String(textoCrudo || '').slice(0, 2400);
  const contextoRecortado = String(contextoWeb || '').slice(0, 950);
  const ahora = new Date();
@@ -2892,7 +2895,7 @@ Devolvé ÚNICAMENTE este objeto JSON plano (sin arrays adentro):
  { role: 'user', content: userMessage }
  ];
 
- const parsed = await llamarClaudeEditorial(systemPrompt, userMessage, msgsGroq);
+ const parsed = await llamarClaudeEditorial(systemPrompt, userMessage, msgsGroq, usarClaude);
 
  const esFarandulaDetectada = esTemaFarandula(`${textoRecortado} ${parsed.titulo} ${parsed.bajada}`);
  parsed.categoria = normalizarCategoriaPeriodistica(parsed.categoria, `${textoRecortado} ${contextoRecortado}`, esFarandulaDetectada);
@@ -2907,13 +2910,13 @@ Devolvé ÚNICAMENTE este objeto JSON plano (sin arrays adentro):
  return parsed;
 }
 
-async function generarDatosModoEspecialConIA(modo, estado) {
+async function generarDatosModoEspecialConIA(modo, estado, usarClaude = true) {
  try {
  const base = `TITULAR: ${estado.titulo}\nBAJADA: ${estado.bajada}\nNOTA: ${String(estado.copy || '').slice(0, 1100)}`;
  if (modo === 'cronologia') {
  const promptCrono = `A partir de esta noticia:\n${base}\nExtraé los 3 hitos o momentos clave en orden cronológico para graficar una línea de tiempo en la placa. Devolvé SOLO este JSON plano:
 {"h1_etiqueta": "PASO 1 / INICIO", "h1_texto": "Oración breve de 10 a 14 palabras.", "h2_etiqueta": "PASO 2 / HECHO CENTRAL", "h2_texto": "Oración breve de 10 a 14 palabras.", "h3_etiqueta": "PASO 3 / DEFINICIÓN", "h3_texto": "Oración breve de 10 a 14 palabras."}`;
- const r = await llamarClaudeEditorial('Sos el Editor Jefe de EL REGISTRO SUR. Devolvé solo JSON válido.', promptCrono, [{ role: 'user', content: promptCrono }]);
+ const r = await llamarClaudeEditorial('Sos el Editor Jefe de EL REGISTRO SUR. Devolvé solo JSON válido.', promptCrono, [{ role: 'user', content: promptCrono }], usarClaude);
  return {
  hitos: [
  { etiqueta: limpiarEmojis(r.h1_etiqueta || 'ANTECEDENTE'), texto: limpiarEmojis(r.h1_texto || estado.bajada) },
@@ -2926,7 +2929,7 @@ async function generarDatosModoEspecialConIA(modo, estado) {
  if (modo === 'versus') {
  const promptVersus = `A partir de esta noticia:\n${base}\nArmá un cuadro comparativo de 2 columnas (Antes vs. Ahora, o Postura A vs. Postura B). Devolvé SOLO este JSON plano:
 {"t_izquierda": "ANTES / POSTURA A", "d_izquierda": "Explicación clara de 14 a 20 palabras con cifras o argumentos.", "t_derecha": "AHORA / POSTURA B", "d_derecha": "Explicación clara de 14 a 20 palabras con qué cambia o qué responde."}`;
- const r = await llamarClaudeEditorial('Sos el Editor Jefe de EL REGISTRO SUR. Devolvé solo JSON válido.', promptVersus, [{ role: 'user', content: promptVersus }]);
+ const r = await llamarClaudeEditorial('Sos el Editor Jefe de EL REGISTRO SUR. Devolvé solo JSON válido.', promptVersus, [{ role: 'user', content: promptVersus }], usarClaude);
  return {
  antes: { titulo: limpiarEmojis(r.t_izquierda || 'SITUACIÓN PREVIA').toUpperCase(), detalle: limpiarEmojis(r.d_izquierda || estado.bajada) },
  ahora: { titulo: limpiarEmojis(r.t_derecha || 'NUEVO ESCENARIO').toUpperCase(), detalle: limpiarEmojis(r.d_derecha || estado.bajada) }
@@ -2936,7 +2939,7 @@ async function generarDatosModoEspecialConIA(modo, estado) {
  if (modo === 'servicios') {
  const promptServ = `A partir de esta noticia:\n${base}\nArmá una grilla utilitaria de 3 puntos clave (barrios afectados, horarios, requisitos, montos o estado de ruta) para que el vecino guarde la imagen. Devolvé SOLO este JSON plano:
 {"k1": "ZONAS / ALCANCE", "v1": "Detalle concreto de 8 a 14 palabras.", "k2": "OPERATIVO / PLAZOS", "v2": "Detalle concreto de 8 a 14 palabras.", "k3": "DATO PARA EL VECINO", "v3": "Detalle concreto de 8 a 14 palabras."}`;
- const r = await llamarClaudeEditorial('Sos el Editor Jefe de EL REGISTRO SUR. Devolvé solo JSON válido.', promptServ, [{ role: 'user', content: promptServ }]);
+ const r = await llamarClaudeEditorial('Sos el Editor Jefe de EL REGISTRO SUR. Devolvé solo JSON válido.', promptServ, [{ role: 'user', content: promptServ }], usarClaude);
  return {
  items: [
  { etiqueta: limpiarEmojis(r.k1 || 'ALCANCE').toUpperCase(), valor: limpiarEmojis(r.v1 || estado.bajada) },
@@ -3310,7 +3313,7 @@ async function dispararPublicacionHaciaMake(item) {
  }
 }
 
-async function armarNoticiaDesdeCandidata(elegida, exigirFotoReal = false, forzarUrgente = false) {
+async function armarNoticiaDesdeCandidata(elegida, exigirFotoReal = false, forzarUrgente = false, usarClaude = true) {
  const yaSubido = await verificarContenidoYaSubido({ url: elegida.link || '', titulo: elegida.titulo || '' });
  if (yaSubido) return null;
 
@@ -3330,7 +3333,7 @@ async function armarNoticiaDesdeCandidata(elegida, exigirFotoReal = false, forza
  const antiguedad = calcularAntiguedadNoticia(fechaRawFinal);
 
  const textoCompleto = `SECCIÓN: ${elegida.categoriaOrigen.toUpperCase()}\nPUBLICADO: ${antiguedad.texto}\nTITULAR: ${elegida.titulo}\nRESUMEN RSS: ${elegida.bajadaRss || ''}\n${extraido.textoExtraido}`;
- const noticiaIA = await procesarNoticiaConIA(textoCompleto, contextoObj.texto || 'Noticia verificada en portal oficial.', false);
+ const noticiaIA = await procesarNoticiaConIA(textoCompleto, contextoObj.texto || 'Noticia verificada en portal oficial.', false, usarClaude);
 
  if (noticiaIA.descartar) return null;
 
@@ -3573,7 +3576,7 @@ Devolvé ÚNICAMENTE este JSON plano:
  return { esLista: false, imageBuffer, titulo: td.titulo, esPrevia: usarGrillaPrevia };
 }
 
-async function generarDatosRadar(forzar = false) {
+async function generarDatosRadar(forzar = false, usarClaude = true) {
  const candidatas = await obtenerTodasLasCandidatasRadar(forzar);
  if (candidatas.length === 0) return null;
 
@@ -3602,7 +3605,7 @@ async function generarDatosRadar(forzar = false) {
  const farandula = elegida.categoriaOrigen === 'espectaculos' || esTemaFarandula(txtCand);
  const deporte = elegida.categoriaOrigen === 'deportes' || esNoticiaDeportes(txtCand);
  const esUrgentePorConsenso = !farandula && !deporte && (elegida.consensoMedios || 1) >= 3 && elegida.antiguedadMinutos <= 45 && esNoticiaRealmenteUrgente(txtCand);
- const resultado = await armarNoticiaDesdeCandidata(elegida, true, esUrgentePorConsenso);
+ const resultado = await armarNoticiaDesdeCandidata(elegida, true, esUrgentePorConsenso, usarClaude);
  if (resultado) {
  if (esNoticiaDeBoca(`${elegida.titulo} ${resultado.noticiaIA.titulo}`)) {
  configSistema.ultimoAvisoBocaMs = Date.now();
@@ -3613,7 +3616,7 @@ async function generarDatosRadar(forzar = false) {
  }
 
  for (const elegida of ordenadas.slice(0, 4)) {
- const resultado = await armarNoticiaDesdeCandidata(elegida, false, false);
+ const resultado = await armarNoticiaDesdeCandidata(elegida, false, false, usarClaude);
  if (resultado) {
  if (esNoticiaDeBoca(`${elegida.titulo} ${resultado.noticiaIA.titulo}`)) {
  configSistema.ultimoAvisoBocaMs = Date.now();
@@ -3717,7 +3720,7 @@ async function ejecutarPlacaMercados() {
  return { imageBuffer, noticiaIA };
 }
 
-async function ejecutarResumenDiarioCarrusel() {
+async function ejecutarResumenDiarioCarrusel(usarClaude = true) {
  const candidatas = await obtenerTodasLasCandidatasRadar(false);
  const titulares = candidatas.slice(0, 14).map(t => `- ${t.titulo}`).join('\n').slice(0, 1400);
 
@@ -3739,7 +3742,7 @@ Devolvé ÚNICAMENTE este JSON plano:
  "copy": "RESUMEN DEL DÍA EN EL REGISTRO SUR 📰📍\n\nRepaso completo con los hechos más importantes de la jornada en Santa Cruz y el país.\n\nToda la cobertura en @elregistrosur.\n\n¿Cuál de estos temas te parece más relevante hoy? Te leemos en comentarios 👇\n\n#noticias #elregistrosur #caletaolivia #santacruz #resumendeldia #patagonia #actualidad #argentina"
 }`;
 
- const parsed = await llamarClaudeEditorial('Sos el Editor Jefe de EL REGISTRO SUR. Redactá en castellano natural y fluido. Devolvé solo JSON válido.', promptResumen, [{ role: 'user', content: promptResumen }]);
+ const parsed = await llamarClaudeEditorial('Sos el Editor Jefe de EL REGISTRO SUR. Redactá en castellano natural y fluido. Devolvé solo JSON válido.', promptResumen, [{ role: 'user', content: promptResumen }], usarClaude);
  const slides = [
  { titulo: parsed.t1 || 'LO QUE PASÓ HOY EN EL SUR', destacar: parsed.d1 || 'LO QUE PASÓ HOY', bajada: parsed.b1 || 'Repaso por los temas más importantes de la jornada.' },
  { titulo: parsed.t2 || 'ACTUALIDAD REGIONAL', destacar: parsed.d2 || 'ACTUALIDAD', bajada: parsed.b2 || '' },
@@ -3819,9 +3822,9 @@ Devolvé ÚNICAMENTE este JSON plano:
  return { buffers, copy: copyLimpia };
 }
 
-async function ejecutarParteClima() {
+async function ejecutarParteClima(usarClaude = true) {
  const clima = await obtenerDatosClimaCaleta();
- const noticiaIA = await procesarNoticiaConIA(clima.texto, 'Fuente meteorológica oficial Open-Meteo Caleta Olivia.', false);
+ const noticiaIA = await procesarNoticiaConIA(clima.texto, 'Fuente meteorológica oficial Open-Meteo Caleta Olivia.', false, usarClaude);
  const { urlFinal: fotoClima } = await auditarYResolverImagen({
  fotoCandidataUrl: '',
  esFotoManualDelEditor: false,
@@ -3917,13 +3920,13 @@ setInterval(async () => {
  // Ediciones fijas diarias: 08:00 hs Clima y 21:00 hs Resumen Diario
  if (hora === 8 && ultimoClimaDiaEnviado !== fechaHoy) {
  ultimoClimaDiaEnviado = fechaHoy;
- const { imageBuffer, noticiaIA } = await ejecutarParteClima();
+ const { imageBuffer, noticiaIA } = await ejecutarParteClima(false);
  await enviarFotoConBotonesTelegram(imageBuffer, '📢 PARTE DIARIO DE CLIMA Y VIENTO (⏱️ Actualizado ahora):', noticiaIA.copy);
  }
 
  if (hora === 21 && ultimoResumenDiaEnviado !== fechaHoy) {
  ultimoResumenDiaEnviado = fechaHoy;
- const resumen = await ejecutarResumenDiarioCarrusel();
+ const resumen = await ejecutarResumenDiarioCarrusel(false);
  await enviarFotoConBotonesTelegram(resumen.buffers[0], '📰 RESUMEN DIARIO:', resumen.copy);
  for (let i = 1; i < resumen.buffers.length; i++) {
  const f = new FormData();
@@ -3944,7 +3947,7 @@ setInterval(async () => {
  configSistema.ultimoAvisoAutomaticoMs = ahoraMs;
  guardarConfigSistema();
 
- const radar = await generarDatosRadar(false);
+ const radar = await generarDatosRadar(false, false);
  if (radar) {
  const etiquetaConsenso = radar.consensoMedios >= 3 ? ` • 🔥 TENDENCIA EN ${radar.consensoMedios} MEDIOS` : '';
  await enviarFotoConBotonesTelegram(
@@ -4201,7 +4204,7 @@ async function manejarPedidoGenerar(req, res) {
  : (ultimoErrorClaude
  ? `⚠️ Key (${prefijoKey}) con error → ${ultimoErrorClaude}`
  : `✅ Claude Activo (${prefijoKey})${ultimoExitoClaudeHora ? ' • Último uso ' + ultimoExitoClaudeHora : ''}`);
- const txtEstado = `📊 TABLERO DE CONTROL (EL REGISTRO SUR v16.1 + CLAUDE):\n\n` +
+ const txtEstado = `📊 TABLERO DE CONTROL (EL REGISTRO SUR v16.2 • CLAUDE + GROQ AHORRO):\n\n` +
  `• Motor Claude: ${estadoClaudeTxt}\n` +
  `• Persistencia nube: ${SUPABASE_URL_ENV ? 'Supabase Activo (sobrevive reinicios)' : 'Solo /tmp local'}\n` +
  `• Fuentes: ${FUENTES_RSS_RADAR.length - enCuarentena}/${FUENTES_RSS_RADAR.length} activas (${enCuarentena} en cuarentena) + 14 radares redes\n` +
