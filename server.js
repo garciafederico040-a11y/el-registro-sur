@@ -34,10 +34,14 @@ const ANTHROPIC_API_KEY_ENV = (process.env.ANTHROPIC_API_KEY || '').trim();
 const SUPABASE_URL_ENV = (process.env.SUPABASE_URL || '').trim().replace(/\/+$/, '');
 const SUPABASE_SERVICE_KEY_ENV = (process.env.SUPABASE_SERVICE_KEY || '').trim();
 const SUPABASE_TABLA_PUBLICADOS = (process.env.SUPABASE_PUBLICACIONES_TABLE || 'publicaciones_ers').trim();
+const SUPABASE_TABLA_ARTICULOS_WEB = (process.env.SUPABASE_ARTICULOS_TABLE || 'articulos_web').trim();
 const anthropicCliente = ANTHROPIC_API_KEY_ENV ? new Anthropic({ apiKey: ANTHROPIC_API_KEY_ENV }) : null;
 
 const colaPreaprobacionReels = new Map();
 const clavesYaPublicadasPersistencia = new Set();
+const saludFuentesRss = new Map();
+const cacheRadarGlobal = { ts: 0, items: [], refrescando: false };
+const ultimosArticulosPublicadosWeb = [];
 
 // +135 Fuentes Web: Caleta Olivia, Santa Cruz, Patagonia, Nacionales, Economía, Policiales, Deportes, Espectáculos, Tecno/Tendencias e Internacionales
 const FUENTES_RSS_RADAR = [
@@ -264,6 +268,7 @@ let ultimoEstado = {
  ultimo_message_id: null,
  imagen_buffer: null,
  historia_buffer: null,
+ reel_marco_buffer: null,
  carrusel_buffers: []
 };
 
@@ -272,9 +277,11 @@ let colaPublicacion = [];
 let cacheImagenes24h = {};
 let configSistema = {
  makeWebhookUrl: (process.env.MAKE_WEBHOOK_URL || '').trim(),
+ webPortalWebhookUrl: (process.env.WEB_PORTAL_WEBHOOK_URL || '').trim(),
  modoDirectoTelegram: false,
  intervaloAvisoMinutos: Math.max(15, parseInt(process.env.INTERVALO_AVISO_MINUTOS || '90', 10) || 90),
- ultimoAvisoAutomaticoMs: 0
+ ultimoAvisoAutomaticoMs: 0,
+ ultimoAvisoBocaMs: 0
 };
 
 let estadisticasDia = {
@@ -479,9 +486,92 @@ async function obtenerBrowserSingleton() {
  return browserGlobal;
 }
 
+async function guardarClaveSistemaSupabase(clave, datosObj) {
+ if (!SUPABASE_URL_ENV || !SUPABASE_SERVICE_KEY_ENV || !clave) return;
+ try {
+ const fila = [{
+ clave_unica: clave,
+ tipo: 'sistema_estado',
+ titulo: JSON.stringify(datosObj).slice(0, 3800),
+ url_origen: 'render_state',
+ publicado_en: new Date().toISOString()
+ }];
+ await fetch(`${SUPABASE_URL_ENV}/rest/v1/${SUPABASE_TABLA_PUBLICADOS}?on_conflict=clave_unica`, {
+ method: 'POST',
+ signal: AbortSignal.timeout(4000),
+ headers: {
+ 'Content-Type': 'application/json',
+ Prefer: 'resolution=merge-duplicates',
+ apikey: SUPABASE_SERVICE_KEY_ENV,
+ Authorization: `Bearer ${SUPABASE_SERVICE_KEY_ENV}`
+ },
+ body: JSON.stringify(fila)
+ });
+ } catch (e) {}
+}
+
+async function leerClaveSistemaSupabase(clave) {
+ if (!SUPABASE_URL_ENV || !SUPABASE_SERVICE_KEY_ENV || !clave) return null;
+ try {
+ const url = `${SUPABASE_URL_ENV}/rest/v1/${SUPABASE_TABLA_PUBLICADOS}?select=titulo&clave_unica=eq.${encodeURIComponent(clave)}&limit=1`;
+ const resp = await fetch(url, {
+ signal: AbortSignal.timeout(4000),
+ headers: {
+ apikey: SUPABASE_SERVICE_KEY_ENV,
+ Authorization: `Bearer ${SUPABASE_SERVICE_KEY_ENV}`
+ }
+ });
+ if (!resp.ok) return null;
+ const rows = await resp.json();
+ if (Array.isArray(rows) && rows[0]?.titulo) {
+ return JSON.parse(rows[0].titulo);
+ }
+ } catch (e) {}
+ return null;
+}
+
+async function restaurarEstadoDesdeSupabaseAlArrancar() {
+ try {
+ const cfgRemota = await leerClaveSistemaSupabase('sys:config');
+ if (cfgRemota && typeof cfgRemota === 'object') {
+ if (cfgRemota.makeWebhookUrl && !configSistema.makeWebhookUrl) configSistema.makeWebhookUrl = cfgRemota.makeWebhookUrl;
+ if (cfgRemota.webPortalWebhookUrl && !configSistema.webPortalWebhookUrl) configSistema.webPortalWebhookUrl = cfgRemota.webPortalWebhookUrl;
+ if (typeof cfgRemota.intervaloAvisoMinutos === 'number' && cfgRemota.intervaloAvisoMinutos >= 15) {
+ configSistema.intervaloAvisoMinutos = cfgRemota.intervaloAvisoMinutos;
+ }
+ if (typeof cfgRemota.ultimoAvisoAutomaticoMs === 'number' && cfgRemota.ultimoAvisoAutomaticoMs > (configSistema.ultimoAvisoAutomaticoMs || 0)) {
+ configSistema.ultimoAvisoAutomaticoMs = cfgRemota.ultimoAvisoAutomaticoMs;
+ }
+ if (typeof cfgRemota.ultimoAvisoBocaMs === 'number' && cfgRemota.ultimoAvisoBocaMs > (configSistema.ultimoAvisoBocaMs || 0)) {
+ configSistema.ultimoAvisoBocaMs = cfgRemota.ultimoAvisoBocaMs;
+ }
+ fs.writeFileSync(RUTA_CONFIG_SISTEMA, JSON.stringify(configSistema), 'utf-8');
+ }
+
+ const draftsRemotos = await leerClaveSistemaSupabase('sys:drafts');
+ if (Array.isArray(draftsRemotos)) {
+ for (const d of draftsRemotos) {
+ if (d && d.draft_id && d.titulo && !registroBorradoresPorId.has(d.draft_id)) {
+ registroBorradoresPorId.set(d.draft_id, {
+ ...d,
+ fotos_usadas: Array.isArray(d.fotos_usadas) ? d.fotos_usadas : [],
+ hitos_cronologia: Array.isArray(d.hitos_cronologia) ? d.hitos_cronologia : [],
+ items_servicios: Array.isArray(d.items_servicios) ? d.items_servicios : [],
+ imagen_buffer: null,
+ historia_buffer: null,
+ reel_marco_buffer: null,
+ carrusel_buffers: []
+ });
+ }
+ }
+ }
+ } catch (e) {}
+}
+
 function guardarConfigSistema() {
  try {
  fs.writeFileSync(RUTA_CONFIG_SISTEMA, JSON.stringify(configSistema), 'utf-8');
+ guardarClaveSistemaSupabase('sys:config', configSistema);
  } catch (e) {}
 }
 
@@ -491,12 +581,16 @@ function cargarConfigSistema() {
  const data = JSON.parse(fs.readFileSync(RUTA_CONFIG_SISTEMA, 'utf-8'));
  if (data) {
  if (data.makeWebhookUrl) configSistema.makeWebhookUrl = data.makeWebhookUrl;
+ if (data.webPortalWebhookUrl) configSistema.webPortalWebhookUrl = data.webPortalWebhookUrl;
  if (typeof data.modoDirectoTelegram === 'boolean') configSistema.modoDirectoTelegram = data.modoDirectoTelegram;
  if (typeof data.intervaloAvisoMinutos === 'number' && data.intervaloAvisoMinutos >= 15) {
  configSistema.intervaloAvisoMinutos = data.intervaloAvisoMinutos;
  }
  if (typeof data.ultimoAvisoAutomaticoMs === 'number' && data.ultimoAvisoAutomaticoMs > 0) {
  configSistema.ultimoAvisoAutomaticoMs = data.ultimoAvisoAutomaticoMs;
+ }
+ if (typeof data.ultimoAvisoBocaMs === 'number' && data.ultimoAvisoBocaMs > 0) {
+ configSistema.ultimoAvisoBocaMs = data.ultimoAvisoBocaMs;
  }
  }
  }
@@ -517,6 +611,23 @@ function guardarRegistroBorradoresEnDisco() {
  ]);
  const mensajes = Array.from(registroBorradoresPorMensaje.entries()).slice(0, 40);
  fs.writeFileSync(RUTA_REGISTRO_BORRADORES, JSON.stringify({ entradas, mensajes }), 'utf-8');
+ const livianosSupabase = Array.from(registroBorradoresPorId.entries()).slice(-8).map(([id, est]) => ({
+ draft_id: id,
+ categoria: est.categoria || '',
+ titulo: est.titulo || '',
+ destacar: est.destacar || '',
+ bajada: est.bajada || '',
+ copy: String(est.copy || '').slice(0, 1200),
+ foto_url: est.foto_original_url || (String(est.foto_url || '').startsWith('http') ? est.foto_url : ''),
+ foto_original_url: est.foto_original_url || '',
+ foco_vertical: est.foco_vertical || '18%',
+ logo_esquina: est.logo_esquina || 'ninguno',
+ pin_geografico: est.pin_geografico || '',
+ fuente_credito: est.fuente_credito || 'EL REGISTRO SUR',
+ modo_visual: est.modo_visual || 'estandar',
+ urgente: Boolean(est.urgente)
+ }));
+ guardarClaveSistemaSupabase('sys:drafts', livianosSupabase);
  } catch (e) {}
 }
 
@@ -772,7 +883,8 @@ setInterval(() => {
  } catch (e) {}
 }, 20 * 60 * 1000);
 
-app.get('/ping', (req, res) => res.status(200).send('OK - El Registro Sur v15.0 Ultra HD + Claude + Multi-Rubro Activo'));
+app.get('/ping', (req, res) => res.status(200).send('OK - El Registro Sur v16.0 Ultra HD + Claude + Multi-Rubro + Mundo Boca Activo'));
+app.get('/health', (req, res) => res.status(200).json({ ok: true, version: 'v16.0', fuentes: FUENTES_RSS_RADAR.length, cacheItems: cacheRadarGlobal.items.length }));
 
 async function enviarPreaprobacionLinkReel({ titulo = '', url = '', videoUrl = '', mediaId = '', videoMeta = {} }) {
  const id = crypto.randomBytes(6).toString('hex');
@@ -1006,7 +1118,13 @@ function depurarEstiloPeriodistico(texto) {
  .replace(/\bcelebr[óo] el inicio de\b/gi, 'confirmó el inicio de')
  .replace(/\bcelebraron la\b/gi, 'destacaron la')
  .replace(/\ben el marco de una\b/gi, 'durante una')
- .replace(/\ben el día de la fecha\b/gi, 'hoy');
+ .replace(/\ben el día de la fecha\b/gi, 'hoy')
+ .replace(/\b(santiagueñ|tucuman|salteñ)(o|a|os|as)\b/gi, (full, raiz, suf) => {
+ if (/santiago\s+del\s+estero|tucum[áa]n|salta\b/i.test(String(texto))) return full;
+ const esMayus = full === full.toUpperCase();
+ const reemplazo = `santacruceñ${suf.toLowerCase()}`;
+ return esMayus ? reemplazo.toUpperCase() : reemplazo;
+ });
 }
 
 function normalizarHashtagsSeguros(bloqueHashtags, textoContexto = '') {
@@ -1159,6 +1277,7 @@ function buscarAntecedentesPropios(textoNoticia) {
 
 cargarConfigSistema();
 cargarRegistroBorradoresDesdeDisco();
+restaurarEstadoDesdeSupabaseAlArrancar();
 cargarEstadoDesdeDisco();
 cargarHistorialDesdeDisco();
 cargarCacheImagenes24h();
@@ -2076,14 +2195,28 @@ async function buscarContextoEnGoogleNews(consulta) {
 }
 
 async function leerUnFeedRss(fuente) {
+ const estadoSalud = saludFuentesRss.get(fuente.url);
+ if (estadoSalud && estadoSalud.cuarentenaHasta && Date.now() < estadoSalud.cuarentenaHasta) {
+ return [];
+ }
+
  try {
  const resp = await fetch(fuente.url, {
  redirect: 'follow',
  signal: AbortSignal.timeout(5500),
  headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' }
  });
- if (!resp.ok) return [];
+ if (!resp.ok) {
+ const fallos = (estadoSalud?.fallos || 0) + 1;
+ saludFuentesRss.set(fuente.url, {
+ medio: fuente.medio,
+ fallos,
+ cuarentenaHasta: fallos >= 3 ? Date.now() + 6 * 60 * 60 * 1000 : 0
+ });
+ return [];
+ }
  const xml = await resp.text();
+ if (estadoSalud) saludFuentesRss.delete(fuente.url);
 
  const bloquesItem = [...xml.matchAll(/<item[\s>]([\s\S]*?)<\/item>/gi)].map(m => m[1]);
 
@@ -2132,14 +2265,20 @@ async function leerUnFeedRss(fuente) {
  };
  }).filter(i => i.titulo.length > 18 && i.link.startsWith('http'));
  } catch (e) {
+ const fallos = (estadoSalud?.fallos || 0) + 1;
+ saludFuentesRss.set(fuente.url, {
+ medio: fuente.medio,
+ fallos,
+ cuarentenaHasta: fallos >= 3 ? Date.now() + 6 * 60 * 60 * 1000 : 0
+ });
  return [];
  }
 }
 
-async function obtenerTodasLasCandidatasRadar() {
+async function ejecutarBarridoFrescoRadar() {
  const resultados = [];
  const linksVistos = new Set();
- const tamLote = 25;
+ const tamLote = 28;
 
  for (let i = 0; i < FUENTES_RSS_RADAR.length; i += tamLote) {
  const lote = FUENTES_RSS_RADAR.slice(i, i + tamLote);
@@ -2152,7 +2291,29 @@ async function obtenerTodasLasCandidatasRadar() {
  }
  }
 
+ cacheRadarGlobal.ts = Date.now();
+ cacheRadarGlobal.items = resultados;
  return resultados;
+}
+
+async function obtenerTodasLasCandidatasRadar(forzarFresco = false) {
+ const ahora = Date.now();
+ const edadMs = ahora - (cacheRadarGlobal.ts || 0);
+
+ if (!forzarFresco && cacheRadarGlobal.items.length > 0 && edadMs < 10 * 60 * 1000) {
+ if (edadMs > 5 * 60 * 1000 && !cacheRadarGlobal.refrescando) {
+ cacheRadarGlobal.refrescando = true;
+ ejecutarBarridoFrescoRadar().finally(() => { cacheRadarGlobal.refrescando = false; });
+ }
+ return cacheRadarGlobal.items;
+ }
+
+ cacheRadarGlobal.refrescando = true;
+ try {
+ return await ejecutarBarridoFrescoRadar();
+ } finally {
+ cacheRadarGlobal.refrescando = false;
+ }
 }
 
 function calcularConsensoPorCandidata(candidatas) {
@@ -2547,6 +2708,7 @@ REGLA CRÍTICA 1 — CASTELLANO PURO, CONCORDANCIA DE SEXO Y PROHIBIDO FRASES IN
 - Verificá el sexo/género de cada persona mencionada ("el conductor Ángel de Brito", "la actriz China Suárez", "la conductora Wanda Nara", "el futbolista Mauro Icardi", "el concejal / la concejala", "el juez / la jueza").
 - PROHIBIDO reemplazar nombres propios por frases genéricas incoherentes como "el futbolista y su acompañante". Poné siempre el rol y nombre real explicando con sentido común quién hizo o dijo qué cosa.
 - PROHIBIDO terminar un titular con una cita suelta de 1 o 2 palabras sin contexto. Toda cita en el título debe tener sentido propio y aclarar a quién va dirigida.
+- AUDIENCIA Y GENTILICIOS: Nuestro público está en **Caleta Olivia, Santa Cruz y toda la Argentina**. Si cerrás una nota económica, nacional o local aludiendo a los vecinos o ciudadanos, usá SIEMPRE **"santacruceños"**, **"caletenses"** o **"argentinos"**. JAMÁS escribas gentilicios de otras provincias ("santiagueños", "tucumanos", "salteños", "cordobeses", etc.) salvo que la noticia trate específicamente sobre esa provincia.
 
 REGLA CRÍTICA 2 — PROHIBIDO CITAR OTROS MEDIOS ("CERO COPIONES") Y SIGLAS DE SANTA CRUZ:
 - JAMÁS menciones en el título, bajada, copy ni hashtags el nombre del diario o programa de donde salió la noticia.
@@ -2751,6 +2913,7 @@ async function renderizarFlyer({
  versusAntes = null,
  versusAhora = null,
  itemsServicios = [],
+ itemsClaves = [],
  fuenteCredito = '',
  pinGeografico = '',
  fotoFinalUrl,
@@ -2822,6 +2985,7 @@ async function renderizarFlyer({
  versusAntes: versusAntes || null,
  versusAhora: versusAhora || null,
  itemsServicios: itemsServicios || [],
+ items_claves: itemsClaves || [],
  fuenteCredito: creditoPropio,
  pinGeografico: pinGeografico || ''
  });
@@ -2829,6 +2993,55 @@ async function renderizarFlyer({
  await new Promise(r => setTimeout(r, 220));
  const canvasElement = await page.$('#canvas');
  return await canvasElement.screenshot({ type: 'png' });
+ } finally {
+ try { await page.close(); } catch (e) {}
+ }
+}
+
+async function renderizarMarcoReelTransparente({ categoria = 'ACTUALIDAD / VIRAL', titulo = '', destacar = '', esUrgente = false }) {
+ const browser = await obtenerBrowserSingleton();
+ const page = await browser.newPage();
+
+ try {
+ await page.setViewport({ width: 1080, height: 1920, deviceScaleFactor: 2 });
+ const catLimpia = escaparHtml(limpiarEmojis(categoria || 'ACTUALIDAD / VIRAL').toUpperCase());
+ const td = asegurarDestacadoEnTitulo(titulo || 'COBERTURA DE EL REGISTRO SUR', destacar);
+ const acento = esUrgente ? '#ff3b3b' : '#00c9ff';
+
+ const palabrasTit = td.titulo.split(/\s+/);
+ const palabrasDes = new Set(td.destacar.split(/\s+/).map(w => limpiarPalabraSignos(w)).filter(Boolean));
+ const tituloHtml = palabrasTit.map(w => {
+ const esDes = palabrasDes.has(limpiarPalabraSignos(w));
+ return esDes ? `<span style="color:${acento};">${escaparHtml(w)}</span>` : escaparHtml(w);
+ }).join(' ');
+
+ const htmlMarco = `<!DOCTYPE html><html><head><meta charset="utf-8"><style>
+ @import url('https://fonts.googleapis.com/css2?family=Montserrat:wght@700;800;900&family=Staatliches&display=swap');
+ * { margin: 0; padding: 0; box-sizing: border-box; }
+ html, body { width: 1080px; height: 1920px; background: transparent !important; overflow: hidden; }
+ #frame { position: relative; width: 1080px; height: 1920px; background: transparent; display: flex; flex-direction: column; justify-content: space-between; }
+ #top-band { width: 1080px; padding: 68px 64px 56px 64px; background: linear-gradient(180deg, rgba(8,27,38,0.97) 0%, rgba(8,27,38,0.92) 78%, rgba(8,27,38,0) 100%); border-top: 8px solid ${acento}; }
+ #pill { display: inline-block; background: ${acento}; color: #081b26; font-family: 'Montserrat', sans-serif; font-weight: 900; font-size: 22px; letter-spacing: 1.5px; padding: 8px 20px; border-radius: 999px; margin-bottom: 18px; }
+ #headline { font-family: 'Staatliches', Impact, sans-serif; font-size: 74px; line-height: 0.98; color: #ffffff; letter-spacing: 1px; text-shadow: 0 4px 18px rgba(0,0,0,0.65); }
+ #bottom-band { width: 1080px; padding: 54px 64px 64px 64px; background: linear-gradient(0deg, rgba(8,27,38,0.97) 0%, rgba(8,27,38,0.90) 72%, rgba(8,27,38,0) 100%); display: flex; align-items: center; justify-content: space-between; }
+ #brand-title { font-family: 'Staatliches', Impact, sans-serif; font-size: 42px; color: #ffffff; letter-spacing: 2px; }
+ #brand-sub { font-family: 'Montserrat', sans-serif; font-weight: 700; font-size: 18px; color: ${acento}; letter-spacing: 1.2px; }
+ #handle { font-family: 'Montserrat', sans-serif; font-weight: 800; font-size: 22px; color: rgba(255,255,255,0.9); }
+ </style></head><body><div id="frame">
+ <div id="top-band">
+ <div id="pill">${catLimpia}</div>
+ <div id="headline">${tituloHtml}</div>
+ </div>
+ <div id="bottom-band">
+ <div><div id="brand-title">EL REGISTRO SUR</div><div id="brand-sub">EL SUR TIENE REGISTRO</div></div>
+ <div id="handle">@ELREGISTROSUR</div>
+ </div>
+ </div></body></html>`;
+
+ await page.setContent(htmlMarco, { waitUntil: 'networkidle0', timeout: 15000 });
+ try { await page.evaluate(() => document.fonts.ready); } catch (e) {}
+ const el = await page.$('#frame');
+ return await el.screenshot({ type: 'png', omitBackground: true });
  } finally {
  try { await page.close(); } catch (e) {}
  }
@@ -2866,6 +3079,79 @@ async function enviarFotoConBotonesTelegram(imageBuffer, prefijo, copyCompleto, 
  }
 }
 
+function generarSlugWeb(titulo = '') {
+ return String(titulo || 'noticia')
+ .toLowerCase()
+ .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+ .replace(/[^a-z0-9\s-]/g, '')
+ .trim()
+ .replace(/\s+/g, '-')
+ .slice(0, 80) + '-' + Date.now().toString(36);
+}
+
+async function publicarEnPortalWeb(item) {
+ if (!item || !item.titulo) return false;
+ const slug = generarSlugWeb(item.titulo);
+ const ts = Date.now();
+ const fotoWeb = (item.foto_original_url && String(item.foto_original_url).startsWith('http'))
+ ? item.foto_original_url
+ : `${PUBLIC_BASE_URL}/ultima-imagen.png?t=${ts}`;
+
+ const cuerpoLimpio = String(item.copy || item.bajada || '')
+ .replace(/\n+#[a-z0-9_\s#]+$/i, '')
+ .trim();
+
+ const articulo = {
+ slug,
+ categoria: item.categoria || 'ACTUALIDAD / NOTICIAS',
+ titulo: item.titulo,
+ bajada: item.bajada || '',
+ cuerpo: cuerpoLimpio,
+ pin_geografico: item.pin_geografico || 'SANTA CRUZ',
+ imagen_url: fotoWeb,
+ placa_url: `${PUBLIC_BASE_URL}/ultima-imagen.png?t=${ts}`,
+ fuente: 'EL REGISTRO SUR',
+ publicado_en: new Date().toISOString()
+ };
+
+ ultimosArticulosPublicadosWeb.unshift(articulo);
+ if (ultimosArticulosPublicadosWeb.length > 30) ultimosArticulosPublicadosWeb.pop();
+
+ let enviadoOk = false;
+
+ if (SUPABASE_URL_ENV && SUPABASE_SERVICE_KEY_ENV) {
+ try {
+ const respSb = await fetch(`${SUPABASE_URL_ENV}/rest/v1/${SUPABASE_TABLA_ARTICULOS_WEB}`, {
+ method: 'POST',
+ signal: AbortSignal.timeout(4500),
+ headers: {
+ 'Content-Type': 'application/json',
+ Prefer: 'return=minimal',
+ apikey: SUPABASE_SERVICE_KEY_ENV,
+ Authorization: `Bearer ${SUPABASE_SERVICE_KEY_ENV}`
+ },
+ body: JSON.stringify([articulo])
+ });
+ if (respSb.ok) enviadoOk = true;
+ } catch (e) {}
+ }
+
+ const webHook = configSistema.webPortalWebhookUrl || (process.env.WEB_PORTAL_WEBHOOK_URL || '').trim();
+ if (webHook) {
+ try {
+ const respW = await fetch(webHook, {
+ method: 'POST',
+ signal: AbortSignal.timeout(4500),
+ headers: { 'Content-Type': 'application/json' },
+ body: JSON.stringify({ ok: true, accion: 'publicar_web', articulo })
+ });
+ if (respW.ok) enviadoOk = true;
+ } catch (e) {}
+ }
+
+ return enviadoOk;
+}
+
 async function dispararPublicacionHaciaMake(item) {
  verificarReinicioEstadisticasDia();
  estadisticasDia.publicadasHoy++;
@@ -2874,6 +3160,7 @@ async function dispararPublicacionHaciaMake(item) {
  titulo: item.titulo || '',
  tipo: 'publicacion_aprobada'
  });
+ publicarEnPortalWeb(item).catch(() => {});
  const webhookUrl = configSistema.makeWebhookUrl || (process.env.MAKE_WEBHOOK_URL || '').trim();
  if (!webhookUrl) return false;
  try {
@@ -2890,6 +3177,7 @@ async function dispararPublicacionHaciaMake(item) {
  copy: item.copy,
  copy_completo: item.copy,
  url_imagen_publica: `${PUBLIC_BASE_URL}/ultima-imagen.png?t=${ts}`,
+ url_reel_marco_publica: item.reel_marco_buffer ? `${PUBLIC_BASE_URL}/ultimo-reel-marco.png?t=${ts}` : '',
  imagen_base64: item.imagen_buffer ? item.imagen_buffer.toString('base64') : item.imagen_base64 || ''
  })
  });
@@ -3008,14 +3296,166 @@ async function armarNoticiaDesdeCandidata(elegida, exigirFotoReal = false, forza
  return { imageBuffer, noticiaIA, medio: elegida.medio, antiguedadTexto: antiguedad.texto, consensoMedios: elegida.consensoMedios || 1 };
 }
 
+const REGEX_MUNDO_BOCA = /\b(boca\s*juniors|boca\b|xeneize|riquelme|la\s*bombonera|bombonera|cabj|cavani|merentiel|zen[óo]n|adv[íi]ncula|marches[íi]n|gago|herr[óo]n|velasco|palacios)\b/i;
+
+function esNoticiaDeBoca(texto = '') {
+ return REGEX_MUNDO_BOCA.test(String(texto || ''));
+}
+
+async function ejecutarMundoBoca(subcomando = '') {
+ const urlBoca = 'https://news.google.com/rss/search?q=' + encodeURIComponent('("Boca Juniors" OR "La Bombonera" OR "Riquelme" OR "xeneize") when:24h') + '&hl=es-419&gl=AR&ceid=AR:es-419';
+ const [itemsBocaRss, candidatasGlobales] = await Promise.all([
+ leerUnFeedRss({ url: urlBoca, medio: 'MUNDO BOCA / CABJ', categoria: 'deportes' }),
+ obtenerTodasLasCandidatasRadar(false)
+ ]);
+
+ const delCacheBoca = candidatasGlobales.filter(c => esNoticiaDeBoca(`${c.titulo} ${c.bajadaRss}`));
+ const todasBoca = [...itemsBocaRss, ...delCacheBoca];
+
+ const vistos = new Set();
+ const unicasBoca = [];
+ for (const it of todasBoca) {
+ const k = normalizarUrlCanon(it.link) || it.titulo;
+ if (vistos.has(k)) continue;
+ vistos.add(k);
+ unicasBoca.push(it);
+ }
+
+ const fresca = unicasBoca.find(c => !noticiasEnviadasRadar.has(c.titulo)) || unicasBoca[0];
+ if (!fresca) return null;
+
+ // Si piden lista (.boca lista / .boca top), devolvemos el Top de Boca para elegir .1 a .10
+ if (subcomando.toLowerCase().includes('lista') || subcomando.toLowerCase().includes('top')) {
+ ultimasTopCandidatas = unicasBoca.slice(0, 10);
+ return { esLista: true, lista: ultimasTopCandidatas };
+ }
+
+ const contextoTitularesBoca = unicasBoca.slice(0, 6).map(b => `- ${b.titulo} (${b.bajadaRss.slice(0, 120)})`).join('\n');
+ const [extraido] = await Promise.all([
+ extraerNoticiaDeLink(fresca.link, fresca.titulo, fresca.medio)
+ ]);
+
+ const promptBoca = `Sos el columnista especializado en BOCA JUNIORS dentro de 'EL REGISTRO SUR' (@elregistrosur).
+Escribís con identidad xeneize auténtica, pasión futbolera, datos verificados y cero humo (sin inventar refuerzos ni resultados).
+Analizá la actualidad de Boca Juniors y determiná si hoy es DÍA DE PARTIDO / PREVIA (si hay rival, horario, TV, árbitro o probable formación).
+
+NOTICIA PRINCIPAL:
+${fresca.titulo}
+${fresca.bajadaRss}
+${extraido.textoExtraido}
+
+PANORAMA MUNDO BOCA HOY:
+${contextoTitularesBoca}
+
+Devolvé ÚNICAMENTE este JSON plano:
+{
+ "es_previa_partido": true o false,
+ "categoria": "MUNDO BOCA / CABJ",
+ "titulo": "TITULAR XENEIZE EN MAYÚSCULAS SIN EMOJIS (5 a 8 palabras)",
+ "destacar": "FRASE COMPLETA DENTRO DEL TITULO SIN COMILLAS",
+ "bajada": "Subtítulo futbolero de 20 a 30 palabras SIN EMOJIS con datos concretos (rival, torneo, formación o decisión).",
+ "dato_clave": "Ej: 'LA BOMBONERA', '21:30 HS', 'ONCE TITULAR'",
+ "hora_tv": "Horario y canal de TV si hay partido (o 'Sin partido programado hoy')",
+ "probable_xi": "Probable formación de Boca si se menciona (o 'Novedades del plantel en Ezeiza')",
+ "clave_futbolera": "Dato táctico, árbitro o estado de lesionados",
+ "copy": "Nota periodística xeneize fluida de 1200 a 1800 caracteres SIN rótulos 'Subtema clave:', con emojis ⚽🏆🔥👇 y hashtags #boca #bocajuniors #xeneize #elregistrosur #noticias #futbolargentino #caletaolivia #santacruz",
+ "busqueda_foto_web": "Boca Juniors La Bombonera partido actual ${new Date().getFullYear()}",
+ "prompt_imagen_ia": "La Bombonera stadium Buenos Aires blue and gold football atmosphere night floodlights photojournalism NO TEXT"
+}`;
+
+ const iaBoca = await llamarClaudeEditorial(
+ 'Sos el periodista especialista en Boca Juniors de EL REGISTRO SUR. Redactá en castellano rioplatense auténtico. Devolvé solo JSON válido.',
+ promptBoca,
+ [{ role: 'user', content: promptBoca }]
+ );
+
+ const td = asegurarDestacadoEnTitulo(iaBoca.titulo || fresca.titulo, iaBoca.destacar);
+ const bajadaBoca = limpiarBajadaPeriodistica(iaBoca.bajada || fresca.bajadaRss);
+ const copyBoca = filtrarEmojisSegurosRedes(iaBoca.copy);
+
+ const { urlFinal, urlOriginal, focoVertical, logoEsquina } = await auditarYResolverImagen({
+ fotoCandidataUrl: extraido.fotoExtraida || fresca.fotoRss || '',
+ esFotoManualDelEditor: false,
+ titulo: td.titulo,
+ bajada: bajadaBoca,
+ categoria: 'MUNDO BOCA / CABJ',
+ busquedasSugeridas: [iaBoca.busqueda_foto_web, 'Boca Juniors La Bombonera 2026', 'Boca Juniors futbol'],
+ promptIaSugerido: iaBoca.prompt_imagen_ia
+ });
+
+ const usarGrillaPrevia = Boolean(iaBoca.es_previa_partido);
+ const itemsPrevia = usarGrillaPrevia ? [
+ { etiqueta: 'HORARIO Y TV', valor: limpiarEmojis(iaBoca.hora_tv || 'Confirmado por Liga Profesional') },
+ { etiqueta: 'PROBABLE FORMACIÓN', valor: limpiarEmojis(iaBoca.probable_xi || 'Equipo confirmado en Ezeiza') },
+ { etiqueta: 'EL DATO XENEIZE', valor: limpiarEmojis(iaBoca.clave_futbolera || bajadaBoca) }
+ ] : [];
+
+ const imageBuffer = await renderizarFlyer({
+ categoria: 'MUNDO BOCA / CABJ',
+ titulo: td.titulo,
+ destacar: td.destacar,
+ bajada: bajadaBoca,
+ datoClave: limpiarEmojis(iaBoca.dato_clave || 'MUNDO BOCA').toUpperCase(),
+ itemsServicios: itemsPrevia,
+ fuenteCredito: 'EL REGISTRO SUR',
+ pinGeografico: 'LA BOMBONERA',
+ fotoFinalUrl: urlFinal,
+ focoVertical,
+ logoEsquina,
+ expandirSinCloudinary: false,
+ esUrgente: false,
+ esHistoria: false,
+ modoVisual: usarGrillaPrevia ? 'servicios' : 'estandar'
+ });
+
+ registrarTemaEnviado(fresca.titulo, true);
+ guardarEnColaBorradores({
+ foto_url: urlFinal,
+ foto_original_url: urlOriginal || urlFinal,
+ foto_secundaria_url: '',
+ fotos_usadas: [urlOriginal, urlFinal].filter(Boolean),
+ foco_vertical: focoVertical,
+ logo_esquina: logoEsquina || 'ninguno',
+ pin_geografico: 'LA BOMBONERA',
+ categoria: 'MUNDO BOCA / CABJ',
+ titulo: td.titulo,
+ destacar: td.destacar,
+ bajada: bajadaBoca,
+ copy: copyBoca,
+ dato_clave: limpiarEmojis(iaBoca.dato_clave || 'MUNDO BOCA').toUpperCase(),
+ autor_cita: '',
+ etiqueta_duelo_1: 'BOCA JUNIORS',
+ etiqueta_duelo_2: 'RIVAL',
+ hitos_cronologia: [],
+ versus_antes: null,
+ versus_ahora: null,
+ items_servicios: itemsPrevia,
+ fuente_credito: 'EL REGISTRO SUR',
+ antiguedad_texto: 'Mundo Boca hoy',
+ busqueda_foto_web: iaBoca.busqueda_foto_web || 'Boca Juniors La Bombonera',
+ busqueda_foto_secundaria: '',
+ prompt_imagen_ia: iaBoca.prompt_imagen_ia || 'La Bombonera stadium',
+ fill_mode: 'cover',
+ modo_visual: usarGrillaPrevia ? 'servicios' : 'estandar',
+ urgente: false,
+ ultimo_message_id: null,
+ imagen_buffer: imageBuffer,
+ historia_buffer: null,
+ reel_marco_buffer: null,
+ carrusel_buffers: []
+ });
+
+ return { esLista: false, imageBuffer, titulo: td.titulo, esPrevia: usarGrillaPrevia };
+}
+
 async function generarDatosRadar(forzar = false) {
- const candidatas = await obtenerTodasLasCandidatasRadar();
+ const candidatas = await obtenerTodasLasCandidatasRadar(forzar);
  if (candidatas.length === 0) return null;
 
  // Primero buscamos noticias 100% nuevas que NO hayan salido nunca en .radar ni se hayan publicado
  let ordenadas = ordenarCandidatasRelevantes(candidatas, false);
 
- // Si se agotaron las frescas de RSS, buscamos frescas de Instagram y Facebook antes de repetir nada
+ // Si se agotaron las frescas de RSS, buscamos frescas de redes sociales antes de repetir nada
  if (ordenadas.length === 0) {
  const redesFrescas = await obtenerCandidatasRedesSociales();
  ordenadas = redesFrescas.filter(c => !noticiasEnviadasRadar.has(c.titulo) && !esTemaRepetido(c.titulo));
@@ -3023,18 +3463,37 @@ async function generarDatosRadar(forzar = false) {
 
  if (ordenadas.length === 0) return null;
 
+ // Anti-saturación de Boca en radar automático: si ya salió un aviso de Boca hace <4 horas, evitamos saturar
+ const bocaEnEnfriamiento = (Date.now() - (configSistema.ultimoAvisoBocaMs || 0)) < 4 * 60 * 60 * 1000;
+ if (!forzar && bocaEnEnfriamiento) {
+ const sinSaturarBoca = ordenadas.filter(c => !esNoticiaDeBoca(`${c.titulo} ${c.bajadaRss}`));
+ if (sinSaturarBoca.length > 0) ordenadas = sinSaturarBoca;
+ }
+
  ultimasTopCandidatas = ordenadas.slice(0, 10);
 
  for (const elegida of ordenadas.slice(0, 6)) {
  const farandula = elegida.categoriaOrigen === 'espectaculos' || esTemaFarandula(`${elegida.titulo} ${elegida.bajadaRss}`);
  const esUrgentePorConsenso = !farandula && (elegida.consensoMedios || 1) >= 3 && elegida.antiguedadMinutos <= 45;
  const resultado = await armarNoticiaDesdeCandidata(elegida, true, esUrgentePorConsenso);
- if (resultado) return resultado;
+ if (resultado) {
+ if (esNoticiaDeBoca(`${elegida.titulo} ${resultado.noticiaIA.titulo}`)) {
+ configSistema.ultimoAvisoBocaMs = Date.now();
+ guardarConfigSistema();
+ }
+ return resultado;
+ }
  }
 
  for (const elegida of ordenadas.slice(0, 4)) {
  const resultado = await armarNoticiaDesdeCandidata(elegida, false, false);
- if (resultado) return resultado;
+ if (resultado) {
+ if (esNoticiaDeBoca(`${elegida.titulo} ${resultado.noticiaIA.titulo}`)) {
+ configSistema.ultimoAvisoBocaMs = Date.now();
+ guardarConfigSistema();
+ }
+ return resultado;
+ }
  }
 
  return null;
@@ -3131,7 +3590,7 @@ async function ejecutarPlacaMercados() {
 }
 
 async function ejecutarResumenDiarioCarrusel() {
- const candidatas = await obtenerTodasLasCandidatasRadar();
+ const candidatas = await obtenerTodasLasCandidatasRadar(false);
  const titulares = candidatas.slice(0, 14).map(t => `- ${t.titulo}`).join('\n').slice(0, 1400);
 
  const promptResumen = `Sos el Editor Jefe de 'EL REGISTRO SUR'. Redactá estrictamente en castellano natural y fluido (sin nombrar otros medios y sin rótulos 'Subtema clave:').
@@ -3174,7 +3633,7 @@ Devolvé ÚNICAMENTE este JSON plano:
  const buffers = [];
  for (let i = 0; i < slides.length; i++) {
  const td = asegurarDestacadoEnTitulo(slides[i].titulo, slides[i].destacar);
- const modoSlide = i === 0 ? 'carrusel_portada' : (i === slides.length - 1 ? 'carrusel_cierre' : 'carrusel_claves');
+ const modoSlide = i === 0 ? 'carrusel_portada' : 'carrusel_cierre';
  const buf = await renderizarFlyer({
  categoria: 'SANTA CRUZ / RESUMEN',
  titulo: td.titulo,
@@ -3442,6 +3901,7 @@ app.post('/webhook-telegram', async (req, res) => {
  }
  req.body = {
  texto_crudo: `REEL (${dataReel.rubro}) - Video: ${dataReel.videoUrl} - Tema: ${dataReel.titulo || 'Clip viral de actualidad'}`,
+ _es_reel_aprobado: true,
  _directo_telegram: true
  };
  return manejarPedidoGenerar(req, res);
@@ -3469,7 +3929,7 @@ async function manejarPedidoGenerar(req, res) {
  try {
  let {
  foto_url, file_path, file_id, texto_crudo, callback_query_id, _callback_message_id,
- categoria, titulo, destacar, bajada, fill_mode, _directo_telegram
+ categoria, titulo, destacar, bajada, fill_mode, _directo_telegram, _es_reel_aprobado
  } = req.body;
 
  let copy = '';
@@ -3606,9 +4066,11 @@ async function manejarPedidoGenerar(req, res) {
  if (comando === 'estado' || comando === 'status') {
  verificarReinicioEstadisticasDia();
  const memMb = Math.round(process.memoryUsage().rss / 1024 / 1024);
- const txtEstado = `📊 TABLERO DE CONTROL (EL REGISTRO SUR v15.1 + CLAUDE):\n\n` +
+ const enCuarentena = Array.from(saludFuentesRss.values()).filter(v => v.cuarentenaHasta && Date.now() < v.cuarentenaHasta).length;
+ const txtEstado = `📊 TABLERO DE CONTROL (EL REGISTRO SUR v16.0 + CLAUDE):\n\n` +
  `• Motor IA: ${anthropicCliente ? 'Claude Activo + Groq Respaldo' : 'Groq Activo (Claude listo para clave)'}\n` +
- `• Fuentes activas: ${FUENTES_RSS_RADAR.length} portales RSS/Web + 14 radares de redes sociales\n` +
+ `• Persistencia nube: ${SUPABASE_URL_ENV ? 'Supabase Activo (sobrevive reinicios)' : 'Solo /tmp local'}\n` +
+ `• Fuentes: ${FUENTES_RSS_RADAR.length - enCuarentena}/${FUENTES_RSS_RADAR.length} activas (${enCuarentena} en cuarentena) + 14 radares redes\n` +
  `• Avisos automáticos: cada ${configSistema.intervaloAvisoMinutos} min (1h 30m)\n` +
  `• Borrador activo: ${ultimoEstado.titulo || 'Ninguno'}\n` +
  `• Bocetos recordados por botón: ${registroBorradoresPorId.size}\n` +
@@ -3625,8 +4087,45 @@ async function manejarPedidoGenerar(req, res) {
  if (comando === 'make' && argumento.startsWith('http')) {
  configSistema.makeWebhookUrl = argumento.trim();
  guardarConfigSistema();
- await enviarMensajeTelegram(`✅ Webhook de Make guardado en disco:\n${configSistema.makeWebhookUrl}`);
+ await enviarMensajeTelegram(`✅ Webhook de Make guardado en disco y Supabase:\n${configSistema.makeWebhookUrl}`);
  return res.json({ ok: true, descartado: true, imagen_base64: '' });
+ }
+
+ if (comando === 'web' && argumento.startsWith('http')) {
+ configSistema.webPortalWebhookUrl = argumento.trim();
+ guardarConfigSistema();
+ await enviarMensajeTelegram(`✅ Webhook del portal web guardado en disco y Supabase:\n${configSistema.webPortalWebhookUrl}`);
+ return res.json({ ok: true, descartado: true, imagen_base64: '' });
+ }
+
+ if (comando === 'refrescar' || comando === 'actualizar') {
+ saludFuentesRss.clear();
+ const itemsFrescos = await obtenerTodasLasCandidatasRadar(true);
+ await enviarMensajeTelegram(`🔄 Radar refrescado en vivo: ${itemsFrescos.length} noticias cargadas desde ${FUENTES_RSS_RADAR.length} fuentes (cuarentenas reiniciadas).`);
+ return res.json({ ok: true, descartado: true, imagen_base64: '' });
+ }
+
+ if (comando === 'boca' || comando === 'xeneize' || comando === 'cabj') {
+ const resBoca = await ejecutarMundoBoca(argumento);
+ if (!resBoca) {
+ await enviarMensajeTelegram('🔎 No se encontraron novedades recientes de Boca Juniors en este momento.');
+ return res.json({ ok: true, descartado: true, imagen_base64: '' });
+ }
+ if (resBoca.esLista) {
+ const listadoBoca = resBoca.lista.map((c, idx) => `${idx + 1}. ⚽ [${c.medio} — ⏱️ ${c.antiguedadTexto}]\n${c.titulo}`).join('\n\n');
+ await enviarMensajeTelegram(`💙💛💙 TOP MUNDO BOCA AHORA:\n\n${listadoBoca}\n\n👉 Mandá .1 al .${resBoca.lista.length} para armar la placa.`);
+ return res.json({ ok: true, descartado: true, imagen_base64: '' });
+ }
+ return responderConPlacaYCopyExtenso(res, {
+ ok: true,
+ categoria: ultimoEstado.categoria,
+ titulo: ultimoEstado.titulo,
+ destacar: ultimoEstado.destacar,
+ bajada: ultimoEstado.bajada,
+ reply_markup_json: replyMarkupJson,
+ url_imagen_publica: `${PUBLIC_BASE_URL}/ultima-imagen.png?t=${Date.now()}`,
+ imagen_base64: resBoca.imageBuffer.toString('base64')
+ }, resBoca.esPrevia ? '💙💛💙 PREVIA DE BOCA JUNIORS LISTA:' : '💙💛💙 MUNDO BOCA — BOCETO LISTO:', _directo_telegram);
  }
 
  if (comando === 'descartar') {
@@ -3645,14 +4144,15 @@ async function manejarPedidoGenerar(req, res) {
  }
 
  if (comando === 'comandos' || comando === 'ayuda') {
- const textoAyuda = `🤖 COMANDOS Y EDITOR DE EL REGISTRO SUR (v15.0 HD + CLAUDE):
+ const textoAyuda = `🤖 COMANDOS Y EDITOR DE EL REGISTRO SUR (v16.0 HD + CLAUDE + MUNDO BOCA):
 
 🔎 BÚSQUEDA Y RADAR (VARIADO Y SIN REPETIR):
 .top (o .lista) → Top 10 mezclado (Regional, Fútbol, Show, País) (.1 a .10)
+.boca (o .boca lista) → Placa Mundo Boca / Previa con formación o Top CABJ
 .futbol (o .deportes) → Top 10 de Boca, River, Selección, Colapinto y Liga (.1 a .10)
 .show (o .farandula) → Top 10 de Farándula, Streaming (Luzu/Olga), GH y Música (.1 a .10)
 .redes [caleta/futbol/show/pais] → Top 10 de Instagram, Facebook, TikTok y X (.1 a .10)
-.radar → Arma directo la noticia más importante sin repetir nunca
+.radar / .refrescar → Arma noticia sin repetir o limpia caché de fuentes
 .mercados (o .dolar) → Pizarra en vivo de Dólar Oficial, Blue, MEP y Energía
 .ruta3 / .clima / .resumen → Coberturas especiales
 
@@ -3718,7 +4218,8 @@ ${listadoRedes}
  }
 
  if (comando === 'top' || comando === 'lista' || comando === 'futbol' || comando === 'deportes' || comando === 'show' || comando === 'farandula') {
- const candidatas = await obtenerTodasLasCandidatasRadar();
+ const forzarTop = argumento.toLowerCase().includes('fresco');
+ const candidatas = await obtenerTodasLasCandidatasRadar(forzarTop);
  let ordenadas = ordenarCandidatasRelevantes(candidatas, false);
  if (ordenadas.length < 8) ordenadas = ordenarCandidatasRelevantes(candidatas, true);
 
@@ -4110,6 +4611,7 @@ ${listadoTexto}
  esUrgente: ultimoEstado.urgente,
  esHistoria: false,
  modoVisual: modosCarrusel[i],
+ itemsClaves: slides[i].itemsClaves || [],
  numeroSlide: `0${i + 1} / 03`
  });
  buffers.push(buf);
@@ -4577,6 +5079,30 @@ ${listadoTexto}
  guardarEnColaBorradores(nuevoEstado);
  }
 
+ if (_es_reel_aprobado || esVideoCandidato) {
+ try {
+ const marcoReelBuf = await renderizarMarcoReelTransparente({
+ categoria,
+ titulo,
+ destacar,
+ esUrgente
+ });
+ ultimoEstado.reel_marco_buffer = marcoReelBuf;
+ if (_directo_telegram && marcoReelBuf) {
+ setTimeout(async () => {
+ try {
+ const formDoc = new FormData();
+ formDoc.append('chat_id', EDITOR_CHAT_ID);
+ formDoc.append('document', new Blob([marcoReelBuf], { type: 'image/png' }), `marco_reel_9x16_${ultimoEstado.draft_id || 'ers'}.png`);
+ formDoc.append('caption', '🎬 MARCO TRANSPARENTE 9:16 (1080×1920) listo para superponer sobre el video.');
+ await fetch(`https://api.telegram.org/bot${TELEGRAM_TOKEN}/sendDocument`, { method: 'POST', body: formDoc });
+ } catch (e) {}
+ }, 1800);
+ }
+ } catch (e) {}
+ }
+
+ const tsFinal = Date.now();
  const prefijoBoceto = urlDetectada || !esEdicion
  ? `📋 BOCETO LISTO (⏱️ Publicado en origen: ${textoAntiguedadFinal})`
  : '✏️ BOCETO EDITADO';
@@ -4589,7 +5115,8 @@ ${listadoTexto}
  destacar,
  bajada,
  reply_markup_json: replyMarkupJson,
- url_imagen_publica: `${PUBLIC_BASE_URL}/ultima-imagen.png?t=${Date.now()}`,
+ url_imagen_publica: `${PUBLIC_BASE_URL}/ultima-imagen.png?t=${tsFinal}`,
+ url_reel_marco_publica: ultimoEstado.reel_marco_buffer ? `${PUBLIC_BASE_URL}/ultimo-reel-marco.png?t=${tsFinal}` : '',
  imagen_base64: imageBuffer.toString('base64')
  }, prefijoBoceto, _directo_telegram);
  } catch (err) {
@@ -4637,5 +5164,22 @@ app.get('/ultimo-borrador', (req, res) => {
  });
 });
 
+app.get('/ultimo-reel-marco.png', (req, res) => {
+ if (!ultimoEstado.reel_marco_buffer) return res.status(404).send('Sin marco de Reel en memoria.');
+ res.set('Content-Type', 'image/png');
+ res.set('Cache-Control', 'no-store');
+ res.send(ultimoEstado.reel_marco_buffer);
+});
+
+app.get('/api/ultimos-articulos', (req, res) => {
+ const limite = Math.min(30, Math.max(1, parseInt(req.query.limit || '12', 10) || 12));
+ res.json({
+ ok: true,
+ medio: 'EL REGISTRO SUR',
+ total: ultimosArticulosPublicadosWeb.length,
+ articulos: ultimosArticulosPublicadosWeb.slice(0, limite)
+ });
+});
+
 const PORT = process.env.PORT || 3000;
-app.listen(PORT, () => console.log(`El Registro Sur v13.0 Agencia Total + Claude listo en puerto ${PORT}`));
+app.listen(PORT, () => console.log(`El Registro Sur v16.0 Agencia Total + Claude + Mundo Boca listo en puerto ${PORT}`));
