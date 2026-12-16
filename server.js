@@ -1706,7 +1706,7 @@ async function llamarGroqChat(messages) {
 async function llamarClaudeEditorial(systemPrompt, userMessage, fallbackMessages) {
  verificarReinicioEstadisticasDia();
  if (anthropicCliente) {
- const modelosClaude = ['claude-sonnet-4-20250514', 'claude-haiku-4-5-20251001'];
+ const modelosClaude = ['claude-sonnet-5-5', 'claude-haiku-5-5'];
  for (const modeloC of modelosClaude) {
  try {
  const resp = await anthropicCliente.messages.create({
@@ -1823,7 +1823,7 @@ Devolvé SOLO este JSON:
  const matchMime = dataUrl.match(/^data:(image\/(?:jpeg|png|webp|gif));base64,([\s\S]+)$/);
  if (matchMime && matchMime[2].length < 6500000) {
  const respClaudeVis = await anthropicCliente.messages.create({
- model: 'claude-sonnet-4-20250514',
+ model: 'claude-sonnet-5-5',
  max_tokens: 450,
  temperature: 0.1,
  messages: [{
@@ -4227,14 +4227,14 @@ async function manejarPedidoGenerar(req, res) {
  }
  try {
  const testResp = await anthropicCliente.messages.create({
- model: 'claude-sonnet-4-20250514',
+ model: 'claude-sonnet-5-5',
  max_tokens: 40,
  messages: [{ role: 'user', content: 'Respondé solo: OK CLAUDE ACTIVO' }]
  });
  estadisticasDia.claudeLlamadas++;
  ultimoErrorClaude = '';
  const respuestaTxt = testResp.content.filter(b => b.type === 'text').map(b => b.text).join(' ').trim();
- await enviarMensajeTelegram(`✅ CONEXIÓN CON CLAUDE EXITOSA:\n• Clave: ${ANTHROPIC_API_KEY_ENV.slice(0, 12)}...\n• Modelo: claude-sonnet-4-20250514\n• Respuesta: "${respuestaTxt}"\n• Tokens usados en prueba: ${testResp.usage?.input_tokens || 0} in / ${testResp.usage?.output_tokens || 0} out`);
+ await enviarMensajeTelegram(`✅ CONEXIÓN CON CLAUDE EXITOSA:\n• Clave: ${ANTHROPIC_API_KEY_ENV.slice(0, 12)}...\n• Modelo: ${testResp.model || 'claude-sonnet-5-5'}\n• Respuesta: "${respuestaTxt}"\n• Tokens usados en prueba: ${testResp.usage?.input_tokens || 0} in / ${testResp.usage?.output_tokens || 0} out`);
  } catch (eTest) {
  ultimoErrorClaude = `HTTP ${eTest?.status || '?'} - ${eTest?.message || eTest}`;
  await enviarMensajeTelegram(`❌ CLAUDE FALLÓ AL CONECTAR:\n${ultimoErrorClaude}\n\n💡 Revisá en console.anthropic.com que la API key pertenezca al Workspace donde cargaste los $10 USD.`);
