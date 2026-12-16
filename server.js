@@ -38,9 +38,11 @@ const anthropicCliente = ANTHROPIC_API_KEY_ENV ? new Anthropic({ apiKey: ANTHROP
 const colaPreaprobacionReels = new Map();
 const clavesYaPublicadasPersistencia = new Set();
 
-// 37 Fuentes Web: Caleta Olivia, Santa Cruz, Cuenca Petrolera, Nacionales, Espectáculos y Agencias Mundiales
+// +135 Fuentes Web: Caleta Olivia, Santa Cruz, Patagonia, Nacionales, Economía, Policiales, Deportes, Espectáculos, Tecno/Tendencias e Internacionales
 const FUENTES_RSS_RADAR = [
- // REGIONALES: Caleta Olivia, Santa Cruz y Patagonia
+ // =========================================================================
+ // 1. REGIONALES: Caleta Olivia, Zona Norte, Santa Cruz y Patagonia (36)
+ // =========================================================================
  { url: 'https://laopinionaustral.com.ar/feed/', medio: 'LA OPINIÓN AUSTRAL', categoria: 'regional' },
  { url: 'https://infocaleta.com/v2/feed/', medio: 'INFOCALETA', categoria: 'regional' },
  { url: 'https://vocesyapuntes.com/feed/', medio: 'VOCES Y APUNTES', categoria: 'regional' },
@@ -56,18 +58,46 @@ const FUENTES_RSS_RADAR = [
  { url: 'https://patagonianexo.com.ar/feed/', medio: 'PATAGONIA NEXO', categoria: 'regional' },
  { url: 'https://elciudadanodelasheras.com/feed/', medio: 'EL CIUDADANO LAS HERAS', categoria: 'regional' },
  { url: 'https://noticias.santacruz.gob.ar/feed/', medio: 'PRENSA SANTA CRUZ', categoria: 'regional' },
- { url: 'https://news.google.com/rss/search?q=' + encodeURIComponent('(site:elcaletense.net OR site:eldiarionuevodia.com.ar OR site:tiemposur.com.ar OR "Caleta Olivia" OR "Claudio Vidal") when:24h') + '&hl=es-419&gl=AR&ceid=AR:es-419', medio: 'EL CALETENSE / SC', categoria: 'regional' },
+ { url: 'https://elcaletense.net/feed/', medio: 'EL CALETENSE', categoria: 'regional' },
  { url: 'https://www.elpatagonico.com/rss/pages/home.xml', medio: 'EL PATAGÓNICO', categoria: 'regional' },
  { url: 'https://www.adnsur.com.ar/rss/feed.xml', medio: 'ADNSUR', categoria: 'regional' },
  { url: 'https://econojournal.com.ar/feed/', medio: 'ECONOJOURNAL', categoria: 'regional' },
+ { url: 'https://www.diariojornada.com.ar/rss/', medio: 'DIARIO JORNADA', categoria: 'regional' },
+ { url: 'https://www.elchubut.com.ar/rss/', medio: 'EL CHUBUT', categoria: 'regional' },
+ { url: 'https://www.eldiarioweb.com/feed/', medio: 'EL DIARIO WEB', categoria: 'regional' },
+ { url: 'https://www.eqsnotas.com/feed/', medio: 'EQS NOTAS', categoria: 'regional' },
+ { url: 'https://www.red43.com.ar/rss/', medio: 'RED43', categoria: 'regional' },
+ { url: 'https://www.tiempofueguino.com/feed/', medio: 'TIEMPO FUEGUINO', categoria: 'regional' },
+ { url: 'https://www.surenio.com.ar/feed/', medio: 'EL SUREÑO', categoria: 'regional' },
+ { url: 'https://www.rionegro.com.ar/feed/', medio: 'DIARIO RÍO NEGRO', categoria: 'regional' },
+ { url: 'https://www.lmneuquen.com/rss/pages/home.xml', medio: 'LM NEUQUÉN', categoria: 'regional' },
+ { url: 'https://www.mejorinformado.com/rss/', medio: 'MEJOR INFORMADO', categoria: 'regional' },
+ { url: 'https://noticiasnet.com.ar/rss/', medio: 'NOTICIASNET', categoria: 'regional' },
+ { url: 'https://www.bariloche2000.com/feed/', medio: 'BARILOCHE 2000', categoria: 'regional' },
+ { url: 'https://www.anbariloche.com.ar/rss/', medio: 'ANBARILOCHE', categoria: 'regional' },
+ { url: 'https://news.google.com/rss/search?q=' + encodeURIComponent('(site:elcaletense.net OR site:infocaleta.com OR site:vocesyapuntes.com OR "Caleta Olivia" OR "Cañadón Seco" OR "Ramón Santos") when:24h') + '&hl=es-419&gl=AR&ceid=AR:es-419', medio: 'RADAR CALETA OLIVIA', categoria: 'regional' },
+ { url: 'https://news.google.com/rss/search?q=' + encodeURIComponent('("Santa Cruz" (Vidal OR YPF OR petroleros OR SPSE OR Distrigas OR IDUV OR docentes OR "Ruta 3" OR "Pico Truncado" OR "Las Heras")) when:24h') + '&hl=es-419&gl=AR&ceid=AR:es-419', medio: 'RADAR SANTA CRUZ', categoria: 'regional' },
+ { url: 'https://news.google.com/rss/search?q=' + encodeURIComponent('("Río Gallegos" OR "El Calafate" OR "Puerto Deseado" OR "Río Turbio" OR "28 de Noviembre" OR "Puerto San Julián") when:24h') + '&hl=es-419&gl=AR&ceid=AR:es-419', medio: 'RADAR SUR PATAGONIA', categoria: 'regional' },
+ { url: 'https://news.google.com/rss/search?q=' + encodeURIComponent('("Comodoro Rivadavia" OR "Rada Tilly" OR "Golfo San Jorge" OR "Chubut") when:18h') + '&hl=es-419&gl=AR&ceid=AR:es-419', medio: 'RADAR CUENCA SAN JORGE', categoria: 'regional' },
 
- // NACIONALES Y ACTUALIDAD GENERAL
+ // =========================================================================
+ // 2. NACIONALES, POLÍTICA, ECONOMÍA Y POLICIALES (31)
+ // =========================================================================
  { url: 'https://derechadiario.com.ar/feed/', medio: 'LA DERECHA DIARIO', categoria: 'nacional' },
  { url: 'https://www.infobae.com/arc/outboundfeeds/rss/', medio: 'INFOBAE', categoria: 'nacional' },
+ { url: 'https://www.infobae.com/politica/arc/outboundfeeds/rss/', medio: 'INFOBAE POLÍTICA', categoria: 'nacional' },
+ { url: 'https://www.infobae.com/economia/arc/outboundfeeds/rss/', medio: 'INFOBAE ECONOMÍA', categoria: 'nacional' },
+ { url: 'https://www.infobae.com/sociedad/policiales/arc/outboundfeeds/rss/', medio: 'INFOBAE POLICIALES', categoria: 'nacional' },
  { url: 'https://www.lanacion.com.ar/arc/outboundfeeds/rss/', medio: 'LA NACIÓN', categoria: 'nacional' },
+ { url: 'https://www.lanacion.com.ar/arc/outboundfeeds/rss/?outputType=xml&category=politica', medio: 'LA NACIÓN POLÍTICA', categoria: 'nacional' },
+ { url: 'https://www.lanacion.com.ar/arc/outboundfeeds/rss/?outputType=xml&category=economia', medio: 'LA NACIÓN ECONOMÍA', categoria: 'nacional' },
  { url: 'https://www.clarin.com/rss/lo-ultimo/', medio: 'CLARÍN', categoria: 'nacional' },
+ { url: 'https://www.clarin.com/rss/politica/', medio: 'CLARÍN POLÍTICA', categoria: 'nacional' },
+ { url: 'https://www.clarin.com/rss/economia/', medio: 'CLARÍN ECONOMÍA', categoria: 'nacional' },
+ { url: 'https://www.clarin.com/rss/policiales/', medio: 'CLARÍN POLICIALES', categoria: 'nacional' },
  { url: 'https://tn.com.ar/arc/outboundfeeds/rss/', medio: 'TN', categoria: 'nacional' },
  { url: 'https://www.ambito.com/rss/pages/home.xml', medio: 'ÁMBITO', categoria: 'nacional' },
+ { url: 'https://www.ambito.com/rss/pages/economia.xml', medio: 'ÁMBITO ECONOMÍA', categoria: 'nacional' },
  { url: 'https://www.pagina12.com.ar/rss/portada', medio: 'PÁGINA 12', categoria: 'nacional' },
  { url: 'https://eleconomista.com.ar/feed/', medio: 'EL ECONOMISTA', categoria: 'nacional' },
  { url: 'https://www.perfil.com/feed', medio: 'PERFIL', categoria: 'nacional' },
@@ -75,37 +105,101 @@ const FUENTES_RSS_RADAR = [
  { url: 'https://www.cronista.com/files/rss/news.xml', medio: 'EL CRONISTA', categoria: 'nacional' },
  { url: 'https://www.minutouno.com/rss/pages/home.xml', medio: 'MINUTO UNO', categoria: 'nacional' },
  { url: 'https://www.a24.com/rss/pages/home.xml', medio: 'A24', categoria: 'nacional' },
+ { url: 'https://www.iprofesional.com/rss/home', medio: 'IPROFESIONAL', categoria: 'nacional' },
+ { url: 'https://www.baenegocios.com/feed/', medio: 'BAE NEGOCIOS', categoria: 'nacional' },
+ { url: 'https://www.cadena3.com/rss/argentina.xml', medio: 'CADENA 3', categoria: 'nacional' },
+ { url: 'https://www.lavoz.com.ar/arc/outboundfeeds/rss/', medio: 'LA VOZ DEL INTERIOR', categoria: 'nacional' },
+ { url: 'https://www.lacapital.com.ar/rss/home.xml', medio: 'LA CAPITAL ROSARIO', categoria: 'nacional' },
+ { url: 'https://www.losandes.com.ar/arc/outboundfeeds/rss/', medio: 'LOS ANDES', categoria: 'nacional' },
+ { url: 'https://www.eldestapeweb.com/rss/', medio: 'EL DESTAPE', categoria: 'nacional' },
+ { url: 'https://www.infocielo.com/rss/', medio: 'INFOCIELO', categoria: 'nacional' },
+ { url: 'https://www.tiempoar.com.ar/feed/', medio: 'TIEMPO ARGENTINO', categoria: 'nacional' },
 
- // FÚTBOL Y DEPORTES (Boca, River, Liga Profesional, Selección, Colapinto, Tenis, Boxeo)
+ // =========================================================================
+ // 3. FÚTBOL Y DEPORTES: Liga, Boca, River, Selección, F1, Tenis, Boxeo (20)
+ // =========================================================================
  { url: 'https://www.ole.com.ar/rss/ultimas-noticias/', medio: 'OLÉ', categoria: 'deportes' },
  { url: 'https://www.tycsports.com/rss.xml', medio: 'TYC SPORTS', categoria: 'deportes' },
  { url: 'https://www.espn.com.ar/espn/rss/news', medio: 'ESPN ARGENTINA', categoria: 'deportes' },
  { url: 'https://www.infobae.com/deportes/arc/outboundfeeds/rss/', medio: 'INFOBAE DEPORTES', categoria: 'deportes' },
  { url: 'https://www.clarin.com/rss/deportes/', medio: 'CLARÍN DEPORTES', categoria: 'deportes' },
  { url: 'https://www.lanacion.com.ar/arc/outboundfeeds/rss/?outputType=xml&category=deportes', medio: 'LA NACIÓN DEPORTES', categoria: 'deportes' },
- { url: 'https://news.google.com/rss/search?q=' + encodeURIComponent('("Boca Juniors" OR "River Plate" OR "Selección Argentina" OR "Scaloni" OR "Messi" OR "Colapinto" OR "Liga Profesional") when:18h') + '&hl=es-419&gl=AR&ceid=AR:es-419', medio: 'FÚTBOL ARGENTINO', categoria: 'deportes' },
+ { url: 'https://www.dobleamarilla.com.ar/rss/', medio: 'DOBLE AMARILLA', categoria: 'deportes' },
+ { url: 'https://bolavip.com/ar/rss/feed.xml', medio: 'BOLAVIP ARGENTINA', categoria: 'deportes' },
+ { url: 'https://www.elgrafico.com.ar/rss/', medio: 'EL GRÁFICO', categoria: 'deportes' },
+ { url: 'https://442.perfil.com/feed', medio: '442 PERFIL', categoria: 'deportes' },
+ { url: 'https://www.ambito.com/rss/pages/deportes.xml', medio: 'ÁMBITO DEPORTES', categoria: 'deportes' },
+ { url: 'https://www.pagina12.com.ar/rss/suplementos/libero/notas', medio: 'LÍBERO', categoria: 'deportes' },
+ { url: 'https://www.carburando.com/rss', medio: 'CARBURANDO', categoria: 'deportes' },
+ { url: 'https://campeones.com.ar/feed/', medio: 'CAMPEONES', categoria: 'deportes' },
+ { url: 'https://www.marca.com/rss/futbol.xml', medio: 'MARCA FÚTBOL', categoria: 'deportes' },
+ { url: 'https://as.com/rss/tags/ultimas_noticias.xml', medio: 'DIARIO AS', categoria: 'deportes' },
+ { url: 'https://news.google.com/rss/search?q=' + encodeURIComponent('("Boca Juniors" OR "River Plate" OR "Liga Profesional" OR "Copa Libertadores" OR "Copa Sudamericana" OR "AFA") when:18h') + '&hl=es-419&gl=AR&ceid=AR:es-419', medio: 'FÚTBOL ARGENTINO', categoria: 'deportes' },
+ { url: 'https://news.google.com/rss/search?q=' + encodeURIComponent('("Selección Argentina" OR "Scaloni" OR "Lionel Messi" OR "Franco Colapinto" OR "Fórmula 1") when:18h') + '&hl=es-419&gl=AR&ceid=AR:es-419', medio: 'SELECCIÓN Y F1', categoria: 'deportes' },
+ { url: 'https://news.google.com/rss/search?q=' + encodeURIComponent('("tenis argentino" OR "boxeo" OR "Los Pumas" OR "NBA" OR "Racing" OR "Independiente" OR "San Lorenzo") when:18h') + '&hl=es-419&gl=AR&ceid=AR:es-419', medio: 'POLIDEPORTIVO AR', categoria: 'deportes' },
+ { url: 'https://www.espn.com.ar/espn/rss/futbol/news', medio: 'ESPN FÚTBOL', categoria: 'deportes' },
 
- // FARÁNDULA, ESPECTÁCULOS, STREAMING Y ENTRETENIMIENTO
+ // =========================================================================
+ // 4. FARÁNDULA, ESPECTÁCULOS, STREAMING Y MÚSICA (21)
+ // =========================================================================
  { url: 'https://www.paparazzi.com.ar/feed/', medio: 'PAPARAZZI', categoria: 'espectaculos' },
  { url: 'https://exitoina.perfil.com/feed', medio: 'EXITOÍNA', categoria: 'espectaculos' },
  { url: 'https://www.pronto.com.ar/rss/feed.xml', medio: 'PRONTO', categoria: 'espectaculos' },
  { url: 'https://www.ciudad.com.ar/rss.xml', medio: 'CIUDAD MAGAZINE', categoria: 'espectaculos' },
  { url: 'https://www.primiciasya.com/rss/pages/home.xml', medio: 'PRIMICIAS YA', categoria: 'espectaculos' },
  { url: 'https://www.infobae.com/teleshow/arc/outboundfeeds/rss/', medio: 'TELESHOW', categoria: 'espectaculos' },
+ { url: 'https://www.infobae.com/entretenimiento/arc/outboundfeeds/rss/', medio: 'INFOBAE ENTRETENIMIENTO', categoria: 'espectaculos' },
  { url: 'https://caras.perfil.com/feed', medio: 'REVISTA CARAS', categoria: 'espectaculos' },
  { url: 'https://www.revistagente.com/feed/', medio: 'REVISTA GENTE', categoria: 'espectaculos' },
- { url: 'https://news.google.com/rss/search?q=' + encodeURIComponent('("Gran Hermano" OR "Wanda Nara" OR "China Suárez" OR "Luzu" OR "Olga" OR "Luck Ra" OR "Tiago PZK" OR "La Joaqui" OR "Tinelli" OR "LAM") when:18h') + '&hl=es-419&gl=AR&ceid=AR:es-419', medio: 'SHOW Y STREAMING', categoria: 'espectaculos' },
+ { url: 'https://www.clarin.com/rss/espectaculos/', medio: 'CLARÍN SHOW', categoria: 'espectaculos' },
+ { url: 'https://www.clarin.com/rss/fama/', medio: 'CLARÍN FAMA', categoria: 'espectaculos' },
+ { url: 'https://www.lanacion.com.ar/arc/outboundfeeds/rss/?outputType=xml&category=espectaculos', medio: 'LA NACIÓN ESPECTÁCULOS', categoria: 'espectaculos' },
+ { url: 'https://tn.com.ar/show/arc/outboundfeeds/rss/', medio: 'TN SHOW', categoria: 'espectaculos' },
+ { url: 'https://www.ratingcero.com/rss/pages/home.xml', medio: 'RATING CERO', categoria: 'espectaculos' },
+ { url: 'https://www.minutouno.com/rss/pages/espectaculos.xml', medio: 'MINUTO UNO SHOW', categoria: 'espectaculos' },
+ { url: 'https://www.a24.com/rss/pages/primiciasya.xml', medio: 'A24 SHOW', categoria: 'espectaculos' },
+ { url: 'https://billboard.ar/feed/', medio: 'BILLBOARD ARGENTINA', categoria: 'espectaculos' },
+ { url: 'https://indiehoy.com/feed/', medio: 'INDIE HOY', categoria: 'espectaculos' },
+ { url: 'https://news.google.com/rss/search?q=' + encodeURIComponent('("Gran Hermano" OR "Wanda Nara" OR "China Suárez" OR "Mauro Icardi" OR "Tinelli" OR "LAM" OR "Pampita") when:18h') + '&hl=es-419&gl=AR&ceid=AR:es-419', medio: 'FARÁNDULA Y TV', categoria: 'espectaculos' },
+ { url: 'https://news.google.com/rss/search?q=' + encodeURIComponent('("Luzu TV" OR "Olga" OR "Nico Occhiato" OR "Migue Granados" OR "Blender" OR "Bondi Live") when:18h') + '&hl=es-419&gl=AR&ceid=AR:es-419', medio: 'STREAMING ARGENTINO', categoria: 'espectaculos' },
+ { url: 'https://news.google.com/rss/search?q=' + encodeURIComponent('("Luck Ra" OR "Tiago PZK" OR "Lit Killah" OR "La Joaqui" OR "Duki" OR "María Becerra" OR "Emilia Mernes" OR "Bizarrap") when:18h') + '&hl=es-419&gl=AR&ceid=AR:es-419', medio: 'MÚSICA URBANA AR', categoria: 'espectaculos' },
 
- // TENDENCIAS, VIRALES, CINE, MÚSICA Y TECNOLOGÍA
+ // =========================================================================
+ // 5. TENDENCIAS, VIRALES, CINE, CIENCIA Y TECNOLOGÍA (14)
+ // =========================================================================
  { url: 'https://tn.com.ar/tecno/arc/outboundfeeds/rss/', medio: 'TN TECNO', categoria: 'tendencias' },
  { url: 'https://www.infobae.com/tendencias/arc/outboundfeeds/rss/', medio: 'INFOBAE TENDENCIAS', categoria: 'tendencias' },
- { url: 'https://www.clarin.com/rss/espectaculos/', medio: 'CLARÍN SHOW', categoria: 'espectaculos' },
+ { url: 'https://www.infobae.com/tecno/arc/outboundfeeds/rss/', medio: 'INFOBAE TECNO', categoria: 'tendencias' },
+ { url: 'https://www.clarin.com/rss/tecnologia/', medio: 'CLARÍN TECNOLOGÍA', categoria: 'tendencias' },
+ { url: 'https://www.lanacion.com.ar/arc/outboundfeeds/rss/?outputType=xml&category=tecnologia', medio: 'LA NACIÓN TECNOLOGÍA', categoria: 'tendencias' },
+ { url: 'https://www.xataka.com/feedburner.xml', medio: 'XATAKA', categoria: 'tendencias' },
+ { url: 'https://www.genbeta.com/feedburner.xml', medio: 'GENBETA', categoria: 'tendencias' },
+ { url: 'https://hipertextual.com/feed', medio: 'HIPERTEXTUAL', categoria: 'tendencias' },
+ { url: 'https://www.applesfera.com/feedburner.xml', medio: 'APPLESFERA', categoria: 'tendencias' },
+ { url: 'https://www.xatakandroid.com/feedburner.xml', medio: 'XATAKA ANDROID', categoria: 'tendencias' },
+ { url: 'https://www.espinof.com/feedburner.xml', medio: 'ESPINOF', categoria: 'tendencias' },
+ { url: 'https://www.sensacine.com/rss/noticias.xml', medio: 'SENSACINE', categoria: 'tendencias' },
+ { url: 'https://news.google.com/rss/search?q=' + encodeURIComponent('("inteligencia artificial" OR "ChatGPT" OR "WhatsApp" OR "iPhone" OR "ciberseguridad" OR "estafa virtual") when:18h') + '&hl=es-419&gl=AR&ceid=AR:es-419', medio: 'TECNO Y SEGURIDAD', categoria: 'tendencias' },
+ { url: 'https://news.google.com/rss/search?q=' + encodeURIComponent('("Netflix" OR "Prime Video" OR "Disney+" OR "viral en redes" OR "TikTok" OR "estreno") when:18h') + '&hl=es-419&gl=AR&ceid=AR:es-419', medio: 'VIRALES Y SERIES', categoria: 'tendencias' },
 
- // INTERNACIONALES
+ // =========================================================================
+ // 6. INTERNACIONALES Y AGENCIAS MUNDIALES (15)
+ // =========================================================================
  { url: 'https://feeds.bbci.co.uk/mundo/rss.xml', medio: 'BBC MUNDO', categoria: 'internacional' },
  { url: 'https://rss.dw.com/xml/rss-sp-all', medio: 'DW ESPAÑOL', categoria: 'internacional' },
  { url: 'https://www.france24.com/es/rss', medio: 'FRANCE 24', categoria: 'internacional' },
- { url: 'https://www.infobae.com/america/arc/outboundfeeds/rss/', medio: 'INFOBAE MUNDO', categoria: 'internacional' }
+ { url: 'https://www.infobae.com/america/arc/outboundfeeds/rss/', medio: 'INFOBAE MUNDO', categoria: 'internacional' },
+ { url: 'https://www.infobae.com/eeuu/arc/outboundfeeds/rss/', medio: 'INFOBAE EEUU', categoria: 'internacional' },
+ { url: 'https://www.clarin.com/rss/mundo/', medio: 'CLARÍN MUNDO', categoria: 'internacional' },
+ { url: 'https://www.lanacion.com.ar/arc/outboundfeeds/rss/?outputType=xml&category=el-mundo', medio: 'LA NACIÓN MUNDO', categoria: 'internacional' },
+ { url: 'https://tn.com.ar/internacional/arc/outboundfeeds/rss/', medio: 'TN INTERNACIONAL', categoria: 'internacional' },
+ { url: 'https://elpais.com/rss/elpais/portada.xml', medio: 'EL PAÍS', categoria: 'internacional' },
+ { url: 'https://e00-elmundo.uecdn.es/elmundo/rss/portada.xml', medio: 'EL MUNDO', categoria: 'internacional' },
+ { url: 'https://www.abc.es/rss/2.0/internacional/', medio: 'ABC INTERNACIONAL', categoria: 'internacional' },
+ { url: 'https://www.20minutos.es/rss/', medio: '20 MINUTOS', categoria: 'internacional' },
+ { url: 'https://www.rtve.es/api/noticias.rss', medio: 'RTVE NOTICIAS', categoria: 'internacional' },
+ { url: 'https://cnnespanol.cnn.com/feed/', medio: 'CNN EN ESPAÑOL', categoria: 'internacional' },
+ { url: 'https://news.google.com/rss/search?q=' + encodeURIComponent('("último momento" OR "urgente" OR "alerta") ("Estados Unidos" OR "Europa" OR "Medio Oriente" OR "Latinoamérica" OR "ONU") when:12h') + '&hl=es-419&gl=AR&ceid=AR:es-419', medio: 'ALERTA MUNDIAL', categoria: 'internacional' }
 ];
 
 const DOMINIOS_PROHIBIDOS_IMG = /bing\.com\/th|halo|xbox|playstation|nintendo|steam|epicgames|ign\.com|3djuegos|vandal|hobbyconsolas|meristation|kotaku|fandom|wikia|gamer|gaming|videojuego|minecraft|fortnite|gta|warthog|masterchief|meme|9gag|reddit|imgur|pinterest|deviantart|artstation|wallpaper|alphacoders|freepik|shutterstock|istock|vecteezy|flaticon|pngtree|tiktok|unsplash/i;
@@ -114,9 +208,17 @@ const MEDIOS_PROHIBIDOS_COPIAR = new Set([
  'opisantacruz', 'tiemposur', 'laopinionaustral', 'infocaleta', 'vocesyapuntes', 'lavanguardia',
  'lavanguardianoticias', 'lagaceta', 'ecosdelsur', 'nuevodia', 'eldiarionuevodia', 'winfosantacruz',
  'senalcalafate', 'ahoracalafate', 'patagonianexo', 'elciudadano', 'elcaletense', 'elpatagonico',
- 'adnsur', 'econojournal', 'derechadiario', 'laderechadiario', 'infobae', 'lanacion', 'clarin',
- 'tn', 'todonoticias', 'ambito', 'pagina12', 'eleconomista', 'perfil', 'filonews', 'bbcmundo',
- 'dw', 'france24', 'paparazzi', 'exitoina', 'pronto', 'desayunoamericano', 'intrusos', 'cortanoticias', 'elcanciller'
+ 'adnsur', 'econojournal', 'diariojornada', 'elchubut', 'eldiarioweb', 'eqsnotas', 'red43',
+ 'tiempofueguino', 'elsureno', 'surenio', 'rionegro', 'lmneuquen', 'mejorinformado', 'noticiasnet',
+ 'bariloche2000', 'anbariloche', 'derechadiario', 'laderechadiario', 'infobae', 'lanacion', 'clarin',
+ 'tn', 'todonoticias', 'ambito', 'pagina12', 'eleconomista', 'perfil', 'filonews', 'elcronista',
+ 'minutouno', 'a24', 'iprofesional', 'baenegocios', 'cadena3', 'lavoz', 'lacapital', 'losandes',
+ 'eldestape', 'eldestapeweb', 'infocielo', 'tiempoar', 'tiempoargentino', 'ole', 'tycsports', 'espn',
+ 'dobleamarilla', 'bolavip', 'elgrafico', '442', 'libero', 'carburando', 'campeones', 'marca', 'as',
+ 'bbcmundo', 'dw', 'france24', 'elpais', 'elmundo', 'abc', '20minutos', 'rtve', 'cnnespanol', 'cnn',
+ 'paparazzi', 'exitoina', 'pronto', 'ciudadmagazine', 'primiciasya', 'teleshow', 'caras', 'gente',
+ 'ratingcero', 'billboard', 'indiehoy', 'xataka', 'genbeta', 'hipertextual', 'applesfera', 'espinof',
+ 'sensacine', 'desayunoamericano', 'intrusos', 'cortanoticias', 'elcanciller'
 ]);
 
 const REGEX_FARANDULA = /\b(wanda\s*nara|china\s*su[áa]rez|mauro\s*icardi|icardi|[áa]ngel\s*de\s*brito|de\s*brito|yanina\s*latorre|lam\b|marcelo\s*tinelli|tinelli|gran\s*hermano|l-gante|pampita|intrusos|paparazzi|exito[íi]na|far[áa]ndula|espect[áa]culos|chimento|medi[áa]tica|baila\s*conmigo|cantando)\b/i;
@@ -1525,15 +1627,20 @@ async function transcribirAudioConGroq(audioUrl) {
 async function obtenerCandidatasRedesSociales(categoriaFiltro = '') {
  try {
  const queries = [
- '(site:instagram.com/p/ OR site:instagram.com/reel/ OR site:facebook.com) ("Caleta Olivia" OR "Claudio Vidal" OR "Río Gallegos" OR "Santa Cruz" OR "elcaletense" OR "infocaleta" OR "vocesyapuntes")',
- '(site:instagram.com/p/ OR site:instagram.com/reel/ OR site:facebook.com) ("Boca Juniors" OR "River Plate" OR "Selección Argentina" OR "Colapinto" OR "tycsports" OR "diarioole" OR "espnargentina")',
- '(site:instagram.com/p/ OR site:instagram.com/reel/ OR site:facebook.com) ("Gran Hermano" OR "Wanda Nara" OR "China Suárez" OR "Luzu" OR "Olga" OR "cortanoticias" OR "elcancillercom" OR "filonewsok")'
+ '(site:instagram.com/p/ OR site:instagram.com/reel/ OR site:facebook.com) ("Caleta Olivia" OR "Claudio Vidal" OR "Río Gallegos" OR "Santa Cruz" OR "elcaletense" OR "infocaleta" OR "vocesyapuntes" OR "laopinionaustral" OR "tiemposur")',
+ '(site:instagram.com/p/ OR site:instagram.com/reel/ OR site:facebook.com) ("Boca Juniors" OR "River Plate" OR "Selección Argentina" OR "Colapinto" OR "tycsports" OR "diarioole" OR "espnargentina" OR "sc_espn")',
+ '(site:instagram.com/p/ OR site:instagram.com/reel/ OR site:facebook.com) ("Gran Hermano" OR "Wanda Nara" OR "China Suárez" OR "Luzu" OR "Olga" OR "cortanoticias" OR "elcancillercom" OR "filonewsok" OR "elejercitodelam")',
+ '(site:instagram.com/p/ OR site:instagram.com/reel/ OR site:facebook.com) ("Luck Ra" OR "Tiago PZK" OR "Lit Killah" OR "La Joaqui" OR "Duki" OR "Bizarrap" OR "María Becerra" OR "billboardar")',
+ '(site:tiktok.com/@ OR site:instagram.com/reel/) ("Argentina" OR "Santa Cruz" OR "Caleta Olivia" OR "viral" OR "urgente")',
+ '(site:x.com/ OR site:twitter.com/) ("Caleta Olivia" OR "Santa Cruz" OR "Argentina" OR "urgente" OR "tendencia")'
  ];
 
- const seleccionadas = categoriaFiltro === 'deportes'
+ const seleccionadas = categoriaFiltro === 'regional'
+ ? [queries[0]]
+ : categoriaFiltro === 'deportes'
  ? [queries[1]]
  : categoriaFiltro === 'espectaculos'
- ? [queries[2]]
+ ? [queries[2], queries[3]]
  : queries;
 
  const respuestas = await Promise.all(
@@ -1549,18 +1656,20 @@ async function obtenerCandidatasRedesSociales(categoriaFiltro = '') {
  vistos.add(item.link);
 
  const esIg = item.link.includes('instagram.com');
- const medioRed = esIg ? 'INSTAGRAM' : 'FACEBOOK';
+ const esTk = item.link.includes('tiktok.com');
+ const esX = item.link.includes('x.com') || item.link.includes('twitter.com');
+ const medioRed = esIg ? 'INSTAGRAM' : (esTk ? 'TIKTOK' : (esX ? 'X / TWITTER' : 'FACEBOOK'));
  const snippetLimpio = (item.snippet || '').replace(/\s{2,}/g, ' ').trim();
- const tituloBase = (item.title || '').replace(/\s*\|\s*Instagram|\s*-\s*Facebook/gi, '').trim();
+ const tituloBase = (item.title || '').replace(/\s*\|\s*Instagram|\s*-\s*Facebook|\s*\|\s*TikTok|\s*\/\s*X/gi, '').trim();
  const tituloFinal = snippetLimpio.length > 35 ? snippetLimpio.slice(0, 135) : tituloBase;
  if (tituloFinal.length <= 20) continue;
 
  const fullTxt = `${tituloBase} ${snippetLimpio}`;
- const catOrig = /caleta|santa cruz|vidal|gallegos|truncado|las heras/i.test(fullTxt)
+ const catOrig = /caleta|santa cruz|vidal|gallegos|truncado|las heras|comodoro/i.test(fullTxt)
  ? 'regional'
  : (/boca|river|selecci[óo]n|colapinto|f[úu]tbol|messi|tyc|ol[ée]|espn/i.test(fullTxt)
  ? 'deportes'
- : (esTemaFarandula(fullTxt) || /gran hermano|luzu|olga|filonews|show|m[úu]sica/i.test(fullTxt) ? 'espectaculos' : 'nacional'));
+ : (esTemaFarandula(fullTxt) || /gran hermano|luzu|olga|filonews|show|m[úu]sica|luck ra|tiago pzk|duki|bizarrap/i.test(fullTxt) ? 'espectaculos' : 'nacional'));
 
  resultados.push({
  titulo: tituloFinal,
@@ -1575,7 +1684,7 @@ async function obtenerCandidatasRedesSociales(categoriaFiltro = '') {
  });
  }
 
- return resultados.slice(0, 10);
+ return resultados.slice(0, 15);
  } catch (e) {
  return [];
  }
@@ -1815,8 +1924,22 @@ async function leerUnFeedRss(fuente) {
 }
 
 async function obtenerTodasLasCandidatasRadar() {
- const listas = await Promise.all(FUENTES_RSS_RADAR.map(f => leerUnFeedRss(f)));
- return listas.flat();
+ const resultados = [];
+ const linksVistos = new Set();
+ const tamLote = 25;
+
+ for (let i = 0; i < FUENTES_RSS_RADAR.length; i += tamLote) {
+ const lote = FUENTES_RSS_RADAR.slice(i, i + tamLote);
+ const listas = await Promise.all(lote.map(f => leerUnFeedRss(f)));
+ for (const item of listas.flat()) {
+ const keyLink = normalizarUrlCanon(item.link);
+ if (keyLink && linksVistos.has(keyLink)) continue;
+ if (keyLink) linksVistos.add(keyLink);
+ resultados.push(item);
+ }
+ }
+
+ return resultados;
 }
 
 function calcularConsensoPorCandidata(candidatas) {
@@ -4267,4 +4390,4 @@ app.get('/ultimo-borrador', (req, res) => {
 });
 
 const PORT = process.env.PORT || 3000;
-app.listen(PORT, () => console.log(`El Registro Sur v13.0 Agencia Total + Claude listo en puerto 
+app.listen(PORT, () => console.log(`El Registro Sur v13.0 Agencia Total + Claude listo en puerto ${PORT}`));
